@@ -1,5 +1,5 @@
-// Supabase 대시보드 → Project Settings → API 에서 복사
+// Supabase 프로젝트 yeokeum (공개해도 되는 publishable 키)
 window.YEOKEUM_CONFIG = {
-  SUPABASE_URL: "https://YOUR_PROJECT.supabase.co",
-  SUPABASE_ANON_KEY: "YOUR_SUPABASE_ANON_KEY",
+  SUPABASE_URL: "https://tatgqlcgrsmzuzzrvylz.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_o53BKo6lx7kZCKzqXwEmBA_aaK8ge_b",
 };

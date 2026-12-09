@@ -1,7 +1,7 @@
 // supabase/functions/cluster/index.ts
 // 배포: supabase functions deploy cluster  (OPENROUTER_API_KEY는 summarize와 공유)
-const OPENROUTER_KEY = Deno.env.get("OPENROUTER_API_KEY")!;
-const MODEL = Deno.env.get("CLUSTER_MODEL") ?? "google/gemini-2.5-flash";
+const OPENROUTER_KEY = (Deno.env.get("OPENROUTER_API_KEY") ?? "").trim();
+const MODEL = Deno.env.get("CLUSTER_MODEL") ?? "google/gemini-3.1-flash-lite";
 
 const SYSTEM = `너는 뉴스 스크랩을 사건별로 묶는 편집자다. 한국어 JSON만 출력한다.
 {"match": "기존 사건 key 또는 null", "newTitle": "새 사건일 때 20자 이내 사건명, 아니면 null", "issueSummary": "이 기사까지 반영한 사건 한 줄 요약"}
@@ -14,12 +14,19 @@ type Issue = { key: string; title: string; summary: string };
 // 웹앱(브라우저)에서 부를 수 있게 CORS 허용
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-yeokeum-code",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 const cors = (h: (req: Request) => Promise<Response>) => async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
-  const res = await h(req);
+  // 초대 코드: APP_PASSCODE 시크릿이 있으면 맞는 코드만 통과 (모르는 사람이 크레딧 쓰는 것 방지)
+  const code = Deno.env.get("APP_PASSCODE");
+  if (code && req.headers.get("x-yeokeum-code") !== code) {
+    return Response.json({ error: "invite code required" }, { status: 401, headers: CORS });
+  }
+  let res: Response;
+  try { res = await h(req); }
+  catch (e) { return Response.json({ error: String(e) }, { status: 500, headers: CORS }); }
   const out = new Response(res.body, res);
   for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
   return out;

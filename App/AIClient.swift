@@ -22,8 +22,9 @@ private struct ClusterBody: Encodable {
 }
 
 enum AIClient {
-    static let base = URL(string: "https://YOUR_PROJECT.supabase.co/functions/v1/")!
-    static let anonKey = "YOUR_SUPABASE_ANON_KEY"   // anon 키만
+    static let base = URL(string: "https://tatgqlcgrsmzuzzrvylz.supabase.co/functions/v1/")!
+    static let anonKey = "sb_publishable_o53BKo6lx7kZCKzqXwEmBA_aaK8ge_b"   // 공개용 publishable 키
+    static var inviteCode: String { UserDefaults(suiteName: "group.com.yeokeum.shared")?.string(forKey: "inviteCode") ?? "" }
 
     static func post<B: Encodable, R: Decodable>(_ fn: String, _ body: B) async throws -> R {
         var req = URLRequest(url: base.appendingPathComponent(fn))
@@ -31,6 +32,8 @@ enum AIClient {
         req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        req.setValue(anonKey, forHTTPHeaderField: "apikey")
+        req.setValue(inviteCode, forHTTPHeaderField: "x-yeokeum-code")
         req.httpBody = try JSONEncoder().encode(body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else {

@@ -66,9 +66,15 @@ async function callFn(name, body) {
       "Content-Type": "application/json",
       Authorization: `Bearer ${CFG.SUPABASE_ANON_KEY}`,
       apikey: CFG.SUPABASE_ANON_KEY,
+      "x-yeokeum-code": localStorage.getItem("yeokeum.code") || "",
     },
     body: JSON.stringify(body),
   });
+  if (r.status === 401) {
+    const c = prompt("초대 코드를 입력해 주세요");
+    if (c) { localStorage.setItem("yeokeum.code", c.trim()); return callFn(name, body); }
+    throw new Error("초대 코드 필요");
+  }
   if (!r.ok) throw new Error(`${name} ${r.status}`);
   return r.json();
 }

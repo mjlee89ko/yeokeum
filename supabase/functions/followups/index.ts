@@ -1,10 +1,10 @@
 // supabase/functions/followups/index.ts
 // supabase secrets set NAVER_CLIENT_ID=... NAVER_CLIENT_SECRET=...
 // supabase functions deploy followups
-const OR_KEY = Deno.env.get("OPENROUTER_API_KEY")!;
+const OR_KEY = (Deno.env.get("OPENROUTER_API_KEY") ?? "").trim();
 const NAVER_ID = Deno.env.get("NAVER_CLIENT_ID")!;
 const NAVER_SECRET = Deno.env.get("NAVER_CLIENT_SECRET")!;
-const MODEL = Deno.env.get("FOLLOWUP_MODEL") ?? "google/gemini-2.5-flash";
+const MODEL = Deno.env.get("FOLLOWUP_MODEL") ?? "google/gemini-3.1-flash-lite";
 
 type IssueReq = {
   key: string; title: string; summary: string;
@@ -88,12 +88,19 @@ JSON {"picks": [{"i": 번호, "summary": "새로 알게 된 점 한 줄"}]} 만 
 // 웹앱(브라우저)에서 부를 수 있게 CORS 허용
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-yeokeum-code",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 const cors = (h: (req: Request) => Promise<Response>) => async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
-  const res = await h(req);
+  // 초대 코드: APP_PASSCODE 시크릿이 있으면 맞는 코드만 통과 (모르는 사람이 크레딧 쓰는 것 방지)
+  const code = Deno.env.get("APP_PASSCODE");
+  if (code && req.headers.get("x-yeokeum-code") !== code) {
+    return Response.json({ error: "invite code required" }, { status: 401, headers: CORS });
+  }
+  let res: Response;
+  try { res = await h(req); }
+  catch (e) { return Response.json({ error: String(e) }, { status: 500, headers: CORS }); }
   const out = new Response(res.body, res);
   for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
   return out;

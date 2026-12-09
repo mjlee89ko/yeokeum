@@ -1,7 +1,7 @@
 // supabase/functions/weekly/index.ts
 // supabase functions deploy weekly
-const OR_KEY = Deno.env.get("OPENROUTER_API_KEY")!;
-const MODEL = Deno.env.get("WEEKLY_MODEL") ?? "google/gemini-2.5-flash";
+const OR_KEY = (Deno.env.get("OPENROUTER_API_KEY") ?? "").trim();
+const MODEL = Deno.env.get("WEEKLY_MODEL") ?? "google/gemini-3.1-flash-lite";
 
 const SYSTEM = `너는 개인 주간 매거진 편집자다. 해요체, 한국어 JSON만 출력한다.
 {
@@ -17,12 +17,19 @@ script는 인사 → 사건별 변화 → 담아두고 안 본 것 → 짧은 �
 // 웹앱(브라우저)에서 부를 수 있게 CORS 허용
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-yeokeum-code",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 const cors = (h: (req: Request) => Promise<Response>) => async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
-  const res = await h(req);
+  // 초대 코드: APP_PASSCODE 시크릿이 있으면 맞는 코드만 통과 (모르는 사람이 크레딧 쓰는 것 방지)
+  const code = Deno.env.get("APP_PASSCODE");
+  if (code && req.headers.get("x-yeokeum-code") !== code) {
+    return Response.json({ error: "invite code required" }, { status: 401, headers: CORS });
+  }
+  let res: Response;
+  try { res = await h(req); }
+  catch (e) { return Response.json({ error: String(e) }, { status: 500, headers: CORS }); }
   const out = new Response(res.body, res);
   for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
   return out;
