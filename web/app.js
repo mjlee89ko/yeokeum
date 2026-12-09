@@ -260,6 +260,9 @@ function speak(text) {
 
 // ---------- 화면 ----------
 let tab = "library", query = "", openIssue = null;
+let facet = localStorage.getItem("yeokeum.facet") || "all";   // all | topic | source
+let pick = localStorage.getItem("yeokeum.pick") || "";
+function setFilter(f, p) { facet = f; pick = p; localStorage.setItem("yeokeum.facet", f); localStorage.setItem("yeokeum.pick", p); render(); }
 function go(t) { tab = t; openIssue = null; render(); scrollTo(0, 0); }
 document.querySelectorAll(".nav button").forEach((b) => (b.onclick = () => go(b.dataset.tab)));
 
@@ -292,20 +295,94 @@ function itemCard(i) {
     : i.summary ? `<div class="s">${esc(i.summary)}</div>` : "";
   return `<div class="card" data-open="${i.id}">
     <div class="row"><div class="h">${esc(i.title)}</div><button class="del" data-del="${i.id}">×</button></div>
-    <div class="c">${esc(i.source)} · ${ago(i.createdAt)}</div>
+    <div class="c"><span class="src ${srcClass(i.source)}">${esc(i.source)}</span>${esc(hostOf(i.url))} · ${ago(i.createdAt)}</div>
     ${i.note ? `<div class="m">“${esc(i.note)}”</div>` : ""}${summary}${tags}</div>`;
+}
+
+const SRC_CLASS = { "인스타": "ig", "유튜브": "yt", "X": "x", "스레드": "x", "틱톡": "x",
+  "네이버 뉴스": "nv", "네이버 블로그": "nv", "다음": "nw", "페이스북": "fb" };
+function srcClass(s) { return SRC_CLASS[s] || "web"; }
+
+// 주제(태그) / 출처별 개수, 많은 순
+function counts(kind) {
+  const m = new Map();
+  for (const i of db.items) {
+    const keys = kind === "topic" ? [...new Set(i.tags)] : [i.source];
+    for (const k of keys) if (k) m.set(k, (m.get(k) || 0) + 1);
+  }
+  return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ko"));
+}
+
+function filterBar() {
+  if (!db.items.length) return "";
+  const seg = [["all", "전체"], ["topic", "주제"], ["source", "출처"]].map(([k, l]) =>
+    `<button class="${facet === k ? "on" : ""}" data-facet="${k}">${l}</button>`).join("");
+  let chips = "";
+  if (facet !== "all") {
+    const list = counts(facet);
+    chips = list.length
+      ? `<div class="chips">${list.map(([k, n]) =>
+          `<button class="chip ${pick === k ? "on" : ""}" data-pick="${esc(k)}">${esc(k)}<b>${n}</b></button>`).join("")}</div>`
+      : `<div class="sub">${facet === "topic" ? "AI가 태그를 달면 주제가 생겨요" : ""}</div>`;
+  }
+  return `<div class="seg">${seg}</div>${chips}`;
 }
 
 function viewLibrary() {
   const q = query.toLowerCase();
-  const list = db.items.filter((i) => !q ||
+  let list = db.items.filter((i) => !q ||
     [i.title, i.summary, i.note, i.source, ...i.tags].join(" ").toLowerCase().includes(q));
-  return `<div class="top"><div class="big">저장함</div><button class="icon-btn" data-act="add">+</button></div>
+  if (facet === "topic" && pick) list = list.filter((i) => i.tags.includes(pick));
+  if (facet === "source" && pick) list = list.filter((i) => i.source === pick);
+  return `<div class="top"><div class="big">저장함</div><div class="top-btns">
+      <button class="ghost-btn" data-act="backup">백업</button>
+      <button class="icon-btn" data-act="add">+</button></div></div>
     <input class="search" id="q" placeholder="제목·태그·요약 검색" value="${esc(query)}">
-    ${installBanner()}
+    ${installBanner()}${filterBar()}
     ${list.length ? list.map(itemCard).join("") : `<div class="empty"><img src="icons/mascot.png" alt="">
-      <div>${q ? "찾는 게 없어요" : "아직 담은 게 없어요.<br>SNS나 뉴스에서 공유 → 엮음을 눌러보세요."}</div></div>`}`;
+      <div>${q || pick ? "찾는 게 없어요" : "아직 담은 게 없어요.<br>SNS나 뉴스에서 공유 → 엮음을 눌러보세요."}</div></div>`}`;
 }
+
+// ---------- 백업 (폰을 바꾸거나 잃어버릴 때 대비) ----------
+function openBackup() {
+  $("#bkInfo").textContent = `담은 것 ${db.items.length}개 · 사건 ${db.issues.length}개 · 매거진 ${db.magazines.length}개`;
+  $("#backup").hidden = false;
+}
+async function exportBackup() {
+  const d = new Date(), stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  const name = `yeokeum-backup-${stamp}.json`;
+  const blob = new Blob([JSON.stringify({ app: "yeokeum", version: 1, exportedAt: d.toISOString(), ...db })], { type: "application/json" });
+  const file = new File([blob], name, { type: "application/json" });
+  // 폰: 공유 시트로 드라이브·카톡 나에게 보내기 등에 바로 저장
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: "엮음 백업" }); toast("백업 파일을 보냈어요"); return; }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast("다운로드 폴더에 저장했어요");
+}
+async function importBackup(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.app !== "yeokeum" || !Array.isArray(data.items)) throw new Error("bad");
+    const seen = new Set(db.items.map((i) => i.url));
+    const newItems = data.items.filter((i) => i && i.url && !seen.has(i.url));
+    const issueKeys = new Set(db.issues.map((i) => i.key));
+    const weeks = new Set(db.magazines.map((m) => m.week));
+    db.items = [...db.items, ...newItems].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+    db.issues = [...db.issues, ...(data.issues || []).filter((i) => i && !issueKeys.has(i.key))];
+    db.magazines = [...db.magazines, ...(data.magazines || []).filter((m) => m && !weeks.has(m.week))]
+      .sort((a, b) => (b.week || "").localeCompare(a.week || ""));
+    save(); $("#backup").hidden = true; render();
+    toast(`${newItems.length}개를 불러왔어요`);
+  } catch { toast("엮음 백업 파일이 아니에요"); }
+}
+$("#bkExport").onclick = exportBackup;
+$("#bkImport").onclick = () => $("#bkFile").click();
+$("#bkFile").onchange = (e) => { const f = e.target.files[0]; if (f) importBackup(f); e.target.value = ""; };
+$("#bkClose").onclick = () => ($("#backup").hidden = true);
 
 function unseen(i) { return i.followUps.filter((f) => !f.seen).length; }
 
@@ -384,14 +461,17 @@ function render() {
 }
 
 $("#view").addEventListener("click", async (e) => {
-  const el = e.target.closest("[data-del],[data-open],[data-issue],[data-act],[data-opened]");
+  const el = e.target.closest("[data-del],[data-open],[data-issue],[data-act],[data-opened],[data-facet],[data-pick]");
   if (!el) return;
+  if (el.dataset.facet) return setFilter(el.dataset.facet, "");
+  if (el.dataset.pick != null) return setFilter(facet, pick === el.dataset.pick ? "" : el.dataset.pick);
   if (el.dataset.del) { e.stopPropagation(); return delItem(el.dataset.del); }
   if (el.dataset.opened) { const it = db.items.find((i) => i.id === el.dataset.opened); if (it) { it.openedAt = new Date().toISOString(); save(); } return; }
   if (el.dataset.open) return openItem(el.dataset.open);
   if (el.dataset.issue) { tab = "issues"; openIssue = el.dataset.issue; render(); scrollTo(0, 0); return; }
   const act = el.dataset.act;
   if (act === "add") openSheet();
+  if (act === "backup") openBackup();
   if (act === "back") { openIssue = null; render(); }
   if (act === "install" && deferredInstall) { deferredInstall.prompt(); deferredInstall = null; render(); }
   if (act === "notify") askNotify();

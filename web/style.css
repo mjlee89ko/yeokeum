@@ -67,3 +67,19 @@ a{color:inherit;text-decoration:none}
 .banner button{color:var(--accent);font-weight:700;white-space:nowrap}
 
 .toast{position:fixed;left:50%;bottom:calc(90px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:20px;font-size:14px;z-index:20}
+
+/* 필터: 전체 / 주제 / 출처 */
+.top-btns{display:flex;gap:8px;align-items:center}
+.ghost-btn{height:34px;padding:0 12px;border-radius:17px;background:#EFEDE7;color:#555;font-size:13px;font-weight:600}
+.seg{display:flex;margin:0 16px 10px;background:#EFEDE7;border-radius:12px;padding:3px}
+.seg button{flex:1;padding:7px 0;font-size:14px;color:#777;border-radius:9px}
+.seg .on{background:#fff;color:var(--ink);font-weight:700;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.chips{display:flex;gap:7px;padding:0 16px 12px;overflow-x:auto;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;padding:7px 12px;border-radius:16px;background:#fff;border:1.5px solid var(--line);font-size:13px}
+.chip b{color:var(--sub);font-weight:600;margin-left:4px}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.chip.on b{color:#FFD9CB}
+.src{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:8px;margin-right:5px;background:#EEE;color:#555}
+.src.ig{background:#FCE4EF;color:#C2185B}.src.yt{background:#FFE5E5;color:#D32F2F}.src.x{background:#EAEAEA;color:#111}
+.src.nv{background:#E3F6E8;color:#1B8A3A}.src.nw{background:#E6F0FF;color:#1E5BB8}.src.fb{background:#E7EEFC;color:#1A4FB5}
