@@ -1,0 +1,411 @@
+// 엮음 웹앱 (PWA) — 저장함 · 이슈 타임라인 · 주간 매거진
+// 데이터는 이 기기 브라우저(localStorage)에만 저장돼요.
+"use strict";
+
+const CFG = window.YEOKEUM_CONFIG || {};
+const DAY = 86400000;
+const $ = (s) => document.querySelector(s);
+const esc = (s = "") => String(s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()));
+
+// ---------- 저장소 ----------
+const KEY = "yeokeum.v1";
+const db = Object.assign({ items: [], issues: [], magazines: [] },
+  JSON.parse(localStorage.getItem(KEY) || "{}"));
+const save = () => localStorage.setItem(KEY, JSON.stringify(db));
+
+// ---------- 유틸 ----------
+function extractURL(text = "") {
+  const m = String(text).match(/https?:\/\/[^\s<>"']+/i);
+  return m ? m[0].replace(/[),.]+$/, "") : null;
+}
+function safeURL(s) {
+  try { const u = new URL(s); return /^https?:$/.test(u.protocol) ? u.href : null; }
+  catch { return null; }
+}
+function sourceOf(url) {
+  let h = "";
+  try { h = new URL(url).hostname.replace(/^www\.|^m\./, ""); } catch { return "웹"; }
+  const map = [
+    [/instagram\.com$/, "인스타"], [/(^|\.)x\.com$|twitter\.com$/, "X"],
+    [/threads\.(net|com)$/, "스레드"], [/youtube\.com$|youtu\.be$/, "유튜브"],
+    [/blog\.naver\.com$/, "네이버 블로그"], [/news\.naver\.com$|n\.news\.naver\.com$/, "네이버 뉴스"],
+    [/daum\.net$/, "다음"], [/tiktok\.com$/, "틱톡"], [/facebook\.com$/, "페이스북"],
+  ];
+  for (const [re, name] of map) if (re.test(h)) return name;
+  return h || "웹";
+}
+function hostOf(url) { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; } }
+function ago(t) {
+  const d = Date.now() - new Date(t).getTime();
+  if (d < 3600000) return `${Math.max(1, Math.round(d / 60000))}분 전`;
+  if (d < DAY) return `${Math.round(d / 3600000)}시간 전`;
+  if (d < 7 * DAY) return `${Math.round(d / DAY)}일 전`;
+  const x = new Date(t); return `${x.getMonth() + 1}월 ${x.getDate()}일`;
+}
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.h); toast.h = setTimeout(() => (t.hidden = true), 2200);
+}
+// ISO 주 시작(월 00:00, 기기 시간대)
+function weekStart(d = new Date()) {
+  const x = new Date(d); x.setHours(0, 0, 0, 0);
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  return x;
+}
+const publishAt = () => new Date(weekStart().getTime() + 6 * DAY + 9 * 3600000); // 일 09:00
+
+// ---------- AI (Supabase Edge Functions) ----------
+const aiReady = () => CFG.SUPABASE_URL && !CFG.SUPABASE_URL.includes("YOUR_PROJECT");
+async function callFn(name, body) {
+  if (!aiReady()) throw new Error("config.js 설정 필요");
+  const r = await fetch(`${CFG.SUPABASE_URL}/functions/v1/${name}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${CFG.SUPABASE_ANON_KEY}`,
+      apikey: CFG.SUPABASE_ANON_KEY,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`${name} ${r.status}`);
+  return r.json();
+}
+
+// ---------- 담기 ----------
+function addItem(url, note = "", title = "") {
+  const clean = safeURL(url);
+  if (!clean) { toast("링크를 못 찾았어요"); return null; }
+  const dup = db.items.find((i) => i.url === clean);
+  if (dup) { if (note) dup.note = note; save(); toast("이미 담겨 있어요"); return dup; }
+  const item = {
+    id: uid(), url: clean, note, title: title || hostOf(clean), summary: null, tags: [],
+    source: sourceOf(clean), createdAt: new Date().toISOString(), openedAt: null,
+    issueKey: null, clustered: false,
+  };
+  db.items.unshift(item); save();
+  return item;
+}
+function openSheet({ url = "", title = "" } = {}) {
+  const sheet = $("#sheet"), u = $("#sheetUrl"), pv = $("#sheetPreview");
+  $("#sheetNote").value = "";
+  if (url) {
+    u.hidden = true; u.value = url; pv.hidden = false;
+    pv.innerHTML = `<div class="h">${esc(title || hostOf(url))}</div>
+      <div class="c">${esc(sourceOf(url))} · ${esc(hostOf(url))}</div>`;
+  } else {
+    u.hidden = false; u.value = ""; pv.hidden = true;
+  }
+  sheet.hidden = false;
+  sheet.dataset.title = title;
+}
+function closeSheet() { $("#sheet").hidden = true; }
+$("#sheetSave").onclick = () => {
+  const url = extractURL($("#sheetUrl").value) || $("#sheetUrl").value.trim();
+  const it = addItem(url, $("#sheetNote").value.trim(), $("#sheet").dataset.title || "");
+  if (!it) return;
+  closeSheet(); toast("담았어요"); go("library"); enrich();
+};
+$("#sheetCancel").onclick = closeSheet;
+$("#sheet").onclick = (e) => { if (e.target.id === "sheet") closeSheet(); };
+
+// 공유 시트(안드로이드) 또는 아이폰 단축어로 열린 경우: /?url=...&text=...&title=...
+function handleShareParams() {
+  const p = new URLSearchParams(location.search);
+  if (![...p.keys()].length) return;
+  const url = safeURL(p.get("url") || "") || extractURL(p.get("text") || "") || extractURL(p.get("title") || "");
+  history.replaceState(null, "", location.pathname);
+  if (url) {
+    // 제목이 없으면 공유된 글에서 링크를 뺀 나머지를 제목으로
+    let title = (p.get("title") || "").trim();
+    if (!title || /^https?:/.test(title)) title = (p.get("text") || "").replace(/https?:\/\/\S+/g, "").trim();
+    openSheet({ url, title: title.slice(0, 60) });
+  }
+}
+
+// ---------- AI 파이프라인 ----------
+let busy = false;
+async function enrich() {
+  if (busy || !aiReady() || !navigator.onLine) return;
+  busy = true;
+  try {
+    // 1) 요약·태그
+    for (const it of db.items.filter((i) => i.summary == null).slice(0, 8)) {
+      try {
+        const r = await callFn("summarize", { url: it.url, note: it.note });
+        it.title = r.title || it.title; it.summary = r.summary || ""; it.tags = r.tags || [];
+        save(); render();
+      } catch (e) { console.warn(e); break; }
+    }
+    // 2) 사건 묶기 (뉴스 태그만)
+    for (const it of db.items.filter((i) => !i.clustered && i.summary != null && i.tags.includes("뉴스")).slice(0, 8)) {
+      try {
+        const r = await callFn("cluster", {
+          item: { title: it.title, summary: it.summary, tags: it.tags },
+          issues: db.issues.map(({ key, title, summary }) => ({ key, title, summary })),
+        });
+        let iss = r.match && db.issues.find((x) => x.key === r.match);
+        if (!iss) {
+          iss = { key: uid().slice(0, 8), title: r.newTitle || it.title.slice(0, 20), summary: "",
+            query: null, lastCheckedAt: null, followUps: [], createdAt: new Date().toISOString() };
+          db.issues.unshift(iss);
+        }
+        iss.summary = r.issueSummary || it.summary;
+        iss.updatedAt = new Date().toISOString();
+        it.issueKey = iss.key; it.clustered = true;
+        save(); render();
+      } catch (e) { console.warn(e); break; }
+    }
+    // 3) 후속 보도 추적
+    await track();
+    // 4) 주간 매거진
+    await buildWeekly();
+  } finally { busy = false; render(); }
+}
+
+async function track(force = false) {
+  const now = Date.now();
+  const targets = db.issues.filter((i) => {
+    const lastActivity = new Date(i.updatedAt || i.createdAt).getTime();
+    const fresh = now - lastActivity < 30 * DAY;
+    const due = force || !i.lastCheckedAt || now - new Date(i.lastCheckedAt).getTime() > 6 * 3600000;
+    return fresh && due;
+  }).slice(0, 10);
+  if (!targets.length) return;
+  try {
+    const { results = [] } = await callFn("followups", {
+      issues: targets.map((i) => {
+        const mine = db.items.filter((x) => x.issueKey === i.key);
+        const since = i.lastCheckedAt || mine.map((x) => x.createdAt).sort()[0] || i.createdAt;
+        return { key: i.key, title: i.title, summary: i.summary, query: i.query, since,
+          known: [...mine.map((x) => x.url), ...i.followUps.map((f) => f.url)] };
+      }),
+    });
+    let added = 0;
+    for (const r of results) {
+      const iss = db.issues.find((i) => i.key === r.key); if (!iss) continue;
+      iss.query = r.query || iss.query; iss.lastCheckedAt = new Date().toISOString();
+      for (const a of r.articles || []) {
+        if (iss.followUps.some((f) => f.url === a.url)) continue;
+        iss.followUps.push({ ...a, seen: false }); added++;
+        iss.updatedAt = new Date().toISOString();
+      }
+    }
+    save();
+    if (added) notify("새 후속 소식", `담아둔 사건에 새 소식 ${added}건이 있어요`, "./?tab=issues");
+  } catch (e) { console.warn(e); }
+}
+
+async function buildWeekly(force = false) {
+  const start = weekStart(), key = start.toISOString();
+  if (!force && (Date.now() < publishAt().getTime() || db.magazines.some((m) => m.week === key))) return;
+  const since = start.getTime();
+  const updates = (i) => i.followUps.filter((f) => new Date(f.publishedAt).getTime() >= since);
+  const issues = db.issues.filter((i) => new Date(i.updatedAt || i.createdAt).getTime() >= since);
+  const weekItems = db.items.filter((i) => new Date(i.createdAt).getTime() >= since);
+  const unopened = weekItems.filter((i) => !i.openedAt && !i.tags.includes("뉴스") && i.summary != null).slice(0, 5);
+  const res = await callFn("weekly", {
+    issues: issues.map((i) => ({ key: i.key, title: i.title, summary: i.summary, updates: updates(i).map((f) => f.title) })),
+    revisit: unopened.map((i) => ({ url: i.url, title: i.title, summary: i.summary || "", tags: i.tags })),
+  });
+  const mag = {
+    week: key, createdAt: new Date().toISOString(), itemCount: weekItems.length,
+    issues: (res.issues || []).map((b) => {
+      const i = issues.find((x) => x.key === b.key);
+      return i && { key: i.key, title: i.title, blurb: b.blurb, updates: updates(i).length };
+    }).filter(Boolean),
+    revisit: (res.revisit || []).map((r) => {
+      const i = unopened.find((x) => x.url === r.url);
+      return i && { url: i.url, title: i.title, line: r.line, category: i.tags[0] || "웹" };
+    }).filter(Boolean),
+    script: res.script || "",
+  };
+  db.magazines = db.magazines.filter((m) => m.week !== key);
+  db.magazines.unshift(mag); save();
+  if (!force) notify("이번 주 매거진이 나왔어요", `담은 것 ${mag.itemCount}개를 엮었어요`, "./?tab=magazine");
+}
+
+// ---------- 알림 ----------
+async function notify(title, body, url) {
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  const reg = await navigator.serviceWorker?.getRegistration();
+  const opt = { body, icon: "icons/icon-192.png", badge: "icons/icon-192.png", data: { url } };
+  reg ? reg.showNotification(title, opt) : new Notification(title, opt);
+}
+async function askNotify() {
+  if (!("Notification" in window)) { toast("이 브라우저는 알림을 지원하지 않아요"); return; }
+  const p = await Notification.requestPermission();
+  toast(p === "granted" ? "알림을 켰어요" : "알림이 꺼져 있어요");
+  render();
+}
+
+// ---------- 음성 브리핑 ----------
+function speak(text) {
+  if (!("speechSynthesis" in window)) { toast("음성을 지원하지 않는 브라우저예요"); return; }
+  if (speechSynthesis.speaking) { speechSynthesis.cancel(); render(); return; }
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "ko-KR"; u.rate = 1.0;
+  const ko = speechSynthesis.getVoices().find((v) => v.lang?.startsWith("ko"));
+  if (ko) u.voice = ko;
+  u.onend = render;
+  speechSynthesis.speak(u); render();
+}
+
+// ---------- 화면 ----------
+let tab = "library", query = "", openIssue = null;
+function go(t) { tab = t; openIssue = null; render(); scrollTo(0, 0); }
+document.querySelectorAll(".nav button").forEach((b) => (b.onclick = () => go(b.dataset.tab)));
+
+function openItem(id) {
+  const it = db.items.find((i) => i.id === id); if (!it) return;
+  it.openedAt = new Date().toISOString(); save();
+  window.open(it.url, "_blank", "noopener");
+}
+function delItem(id) {
+  if (!confirm("삭제할까요?")) return;
+  db.items = db.items.filter((i) => i.id !== id); save(); render();
+}
+
+let deferredInstall = null;
+addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferredInstall = e; render(); });
+const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+
+function installBanner() {
+  if (isStandalone()) return "";
+  if (deferredInstall) return `<div class="banner">앱으로 설치하면 공유 메뉴에 엮음이 떠요<button data-act="install">설치</button></div>`;
+  if (isIOS()) return `<div class="banner">사파리 공유 → ‘홈 화면에 추가’로 설치해요</div>`;
+  return "";
+}
+
+function itemCard(i) {
+  const tags = i.tags.length ? `<div class="t">${i.tags.map((t) => "#" + esc(t)).join("  ")}</div>` : "";
+  const summary = i.summary == null
+    ? `<div class="s pending">${aiReady() ? "AI가 정리하는 중…" : "AI 연결 전이에요"}</div>`
+    : i.summary ? `<div class="s">${esc(i.summary)}</div>` : "";
+  return `<div class="card" data-open="${i.id}">
+    <div class="row"><div class="h">${esc(i.title)}</div><button class="del" data-del="${i.id}">×</button></div>
+    <div class="c">${esc(i.source)} · ${ago(i.createdAt)}</div>
+    ${i.note ? `<div class="m">“${esc(i.note)}”</div>` : ""}${summary}${tags}</div>`;
+}
+
+function viewLibrary() {
+  const q = query.toLowerCase();
+  const list = db.items.filter((i) => !q ||
+    [i.title, i.summary, i.note, i.source, ...i.tags].join(" ").toLowerCase().includes(q));
+  return `<div class="top"><div class="big">저장함</div><button class="icon-btn" data-act="add">+</button></div>
+    <input class="search" id="q" placeholder="제목·태그·요약 검색" value="${esc(query)}">
+    ${installBanner()}
+    ${list.length ? list.map(itemCard).join("") : `<div class="empty"><img src="icons/mascot.png" alt="">
+      <div>${q ? "찾는 게 없어요" : "아직 담은 게 없어요.<br>SNS나 뉴스에서 공유 → 엮음을 눌러보세요."}</div></div>`}`;
+}
+
+function unseen(i) { return i.followUps.filter((f) => !f.seen).length; }
+
+function viewIssues() {
+  if (openIssue) return viewTimeline(openIssue);
+  const list = [...db.issues].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  return `<div class="top"><div class="big">타임라인</div><button class="icon-btn" data-act="track" title="새 소식 확인">↻</button></div>
+    <div class="sub">뉴스로 담은 것들을 사건별로 엮었어요</div>
+    ${list.length ? list.map((i) => {
+      const n = unseen(i), mine = db.items.filter((x) => x.issueKey === i.key).length;
+      return `<div class="card" data-issue="${i.key}"><div class="row"><div class="h">${esc(i.title)}</div>
+        ${n ? `<span class="nbadge">${n}</span>` : ""}</div>
+        <div class="s">${esc(i.summary)}</div>
+        <div class="c">내가 담은 ${mine} · 후속 ${i.followUps.length} · ${ago(i.updatedAt || i.createdAt)}</div></div>`;
+    }).join("") : `<div class="empty"><img src="icons/mascot.png" alt=""><div>뉴스를 담으면 사건별 타임라인이 생겨요</div></div>`}`;
+}
+
+function viewTimeline(key) {
+  const iss = db.issues.find((i) => i.key === key);
+  if (!iss) { openIssue = null; return viewIssues(); }
+  const evs = [
+    ...db.items.filter((x) => x.issueKey === key).map((x) => ({ t: x.createdAt, title: x.title, s: x.summary, url: x.url, id: x.id, mine: true })),
+    ...iss.followUps.map((f) => ({ t: f.publishedAt, title: f.title, s: f.summary, url: f.url, mine: false, isNew: !f.seen })),
+  ].sort((a, b) => b.t.localeCompare(a.t));
+  // 열어본 순간 읽음 처리 (다음 렌더부터 NEW 사라짐)
+  setTimeout(() => { iss.followUps.forEach((f) => (f.seen = true)); save(); updateBadge(); }, 0);
+  return `<button class="back" data-act="back">‹ 타임라인</button>
+    <div class="top" style="padding-top:6px"><div class="big" style="font-size:24px">${esc(iss.title)}</div></div>
+    <div class="sub">${esc(iss.summary)}</div>
+    <div class="sub">● 내가 담은 것 &nbsp; <span style="color:var(--accent)">●</span> 후속 보도</div>
+    <div class="tl">${evs.map((e) => `<div class="ev ${e.mine ? "" : "fu"}"><span class="dot"></span>
+      <a href="${esc(e.url)}" target="_blank" rel="noopener" ${e.id ? `data-opened="${e.id}"` : ""}>
+      <div class="c">${ago(e.t)}${e.isNew ? '<span class="new">NEW</span>' : ""}</div>
+      <div class="h" style="font-size:15px">${esc(e.title)}</div>
+      ${e.s ? `<div class="s">${esc(e.s)}</div>` : ""}</a></div>`).join("")}</div>`;
+}
+
+function viewMagazine() {
+  const m = db.magazines[0];
+  const notifyBtn = "Notification" in window && Notification.permission !== "granted"
+    ? `<div class="banner">일요일 아침 9시에 매거진 알림을 받아요<button data-act="notify">알림 켜기</button></div>` : "";
+  const make = `<button class="btn line" data-act="weekly" style="width:calc(100% - 32px);margin:14px 16px">지금 만들기</button>`;
+  if (!m) return `<div class="top"><div class="big">매거진</div></div>${notifyBtn}
+    <div class="empty"><img src="icons/mascot.png" alt=""><div>매주 일요일 오전 9시에<br>한 주 동안 담은 걸 엮어 드려요</div></div>${make}`;
+  const w = new Date(m.week), speaking = "speechSynthesis" in window && speechSynthesis.speaking;
+  return `<div class="top"><div class="big">매거진</div></div>${notifyBtn}
+    <div class="mag-hero"><img src="icons/mascot.png" alt=""><div>
+      <div class="c" style="color:#555">${w.getMonth() + 1}월 ${w.getDate()}일 주 · 담은 것 ${m.itemCount}개</div>
+      <div class="h">이번 주 엮음</div>
+      ${m.script ? `<button class="play" data-act="speak">${speaking ? "■ 멈추기" : "▶ 듣기"}</button>` : ""}</div></div>
+    ${m.issues.length ? `<div class="sec">사건은 이렇게 흘러갔어요</div>` + m.issues.map((i) =>
+      `<div class="card" data-issue="${i.key}"><div class="h">${esc(i.title)}</div><div class="s">${esc(i.blurb)}</div>
+       ${i.updates ? `<div class="t">새 소식 ${i.updates}건</div>` : ""}</div>`).join("") : ""}
+    ${m.revisit.length ? `<div class="sec">담아두고 안 본 것</div>` + m.revisit.map((r) => {
+      const it = db.items.find((x) => x.url === r.url);
+      return `<div class="card" ${it ? `data-open="${it.id}"` : ""}><div class="h" style="font-size:15px">${esc(r.title)}</div>
+       <div class="s">${esc(r.line)}</div><div class="t">#${esc(r.category)}</div></div>`;
+    }).join("") : ""}
+    ${make}`;
+}
+
+function updateBadge() {
+  $("#badge").hidden = !db.issues.some((i) => unseen(i) > 0);
+}
+
+function render() {
+  document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  updateBadge();
+  const v = $("#view");
+  v.innerHTML = tab === "library" ? viewLibrary() : tab === "issues" ? viewIssues() : viewMagazine();
+  const q = $("#q");
+  if (q) q.oninput = (e) => {
+    query = e.target.value; const pos = e.target.selectionStart; render();
+    const n = $("#q"); n.focus(); n.setSelectionRange(pos, pos);
+  };
+}
+
+$("#view").addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-del],[data-open],[data-issue],[data-act],[data-opened]");
+  if (!el) return;
+  if (el.dataset.del) { e.stopPropagation(); return delItem(el.dataset.del); }
+  if (el.dataset.opened) { const it = db.items.find((i) => i.id === el.dataset.opened); if (it) { it.openedAt = new Date().toISOString(); save(); } return; }
+  if (el.dataset.open) return openItem(el.dataset.open);
+  if (el.dataset.issue) { tab = "issues"; openIssue = el.dataset.issue; render(); scrollTo(0, 0); return; }
+  const act = el.dataset.act;
+  if (act === "add") openSheet();
+  if (act === "back") { openIssue = null; render(); }
+  if (act === "install" && deferredInstall) { deferredInstall.prompt(); deferredInstall = null; render(); }
+  if (act === "notify") askNotify();
+  if (act === "speak") speak(db.magazines[0]?.script || "");
+  if (act === "track") { toast("새 소식 확인 중…"); await track(true); render(); toast("확인했어요"); }
+  if (act === "weekly") {
+    toast("매거진 만드는 중…");
+    try { await buildWeekly(true); render(); toast("완성!"); }
+    catch (err) { toast(aiReady() ? "만들지 못했어요" : "config.js에 Supabase를 넣어주세요"); }
+  }
+});
+
+// ---------- 시작 ----------
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+{
+  const t = new URLSearchParams(location.search).get("tab");
+  if (["library", "issues", "magazine"].includes(t)) tab = t;
+}
+handleShareParams();
+render();
+enrich();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) enrich(); });
+addEventListener("online", enrich);
