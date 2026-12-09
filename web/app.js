@@ -316,10 +316,17 @@ function topTopics() {
   return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ko")).slice(0, TOPIC_MAX).map(([k]) => k);
 }
 function topicOf(i, top) { const k = i.tags[0]; return !k ? "미분류" : top.includes(k) ? k : "기타"; }
-function keyOf(kind, i, top) { return kind === "topic" ? topicOf(i, top) : srcOf(i); }
+// 출처도 많이 쓴 순 7개, 나머지 SNS는 ‘기타’, 모르는 주소는 ‘주소로 저장’
+function topSources() {
+  const m = new Map();
+  for (const i of db.items) { const k = srcOf(i); if (k !== "주소로 저장") m.set(k, (m.get(k) || 0) + 1); }
+  return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ko")).slice(0, TOPIC_MAX).map(([k]) => k);
+}
+function srcKey(i, top) { const k = srcOf(i); return k === "주소로 저장" || top.includes(k) ? k : "기타"; }
+function keyOf(kind, i, top) { return kind === "topic" ? topicOf(i, top) : srcKey(i, top); }
 
 function counts(kind) {
-  const top = topTopics(), m = new Map();
+  const top = kind === "topic" ? topTopics() : topSources(), m = new Map();
   for (const i of db.items) { const k = keyOf(kind, i, top); m.set(k, (m.get(k) || 0) + 1); }
   const tail = new Set(["기타", "미분류", "주소로 저장"]);
   return [...m].sort((a, b) => (tail.has(a[0]) - tail.has(b[0])) || b[1] - a[1] || a[0].localeCompare(b[0], "ko"));
@@ -344,7 +351,7 @@ function viewLibrary() {
   const q = query.toLowerCase();
   let list = db.items.filter((i) => !q ||
     [i.title, i.summary, i.note, i.source, ...i.tags].join(" ").toLowerCase().includes(q));
-  if (facet !== "all" && pick) { const top = topTopics(); list = list.filter((i) => keyOf(facet, i, top) === pick); }
+  if (facet !== "all" && pick) { const top = facet === "topic" ? topTopics() : topSources(); list = list.filter((i) => keyOf(facet, i, top) === pick); }
   return `<div class="top"><div class="big">저장함</div><div class="top-btns">
       <button class="ghost-btn" data-act="backup">백업</button>
       <button class="icon-btn" data-act="add">+</button></div></div>
