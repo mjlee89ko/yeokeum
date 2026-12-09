@@ -1,5 +1,5 @@
 // 엮음 서비스 워커: 앱 껍데기 캐시 + 알림 클릭 처리
-const CACHE = "yeokeum-v1";
+const CACHE = "yeokeum-v2";
 // 하위 경로(GitHub Pages /yeokeum/)에서도 동작하도록 상대 경로
 const SHELL = [
   "./", "index.html", "style.css", "app.js", "config.js", "manifest.webmanifest",
@@ -27,12 +27,13 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(fetch(req).catch(() => caches.match("index.html")));
     return;
   }
+  // 네트워크 우선: 새 배포가 바로 반영되고, 오프라인일 때만 캐시 사용
   e.respondWith(
-    caches.match(req).then((hit) => hit || fetch(req).then((res) => {
+    fetch(req).then((res) => {
       const copy = res.clone();
       caches.open(CACHE).then((c) => c.put(req, copy));
       return res;
-    }))
+    }).catch(() => caches.match(req))
   );
 });
 

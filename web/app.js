@@ -405,7 +405,7 @@ $("#view").addEventListener("click", async (e) => {
 });
 
 // ---------- 시작 ----------
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
 {
   const t = new URLSearchParams(location.search).get("tab");
   if (["library", "issues", "magazine"].includes(t)) tab = t;
