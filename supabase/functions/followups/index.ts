@@ -4,7 +4,7 @@
 const OR_KEY = (Deno.env.get("OPENROUTER_API_KEY") ?? "").trim();
 const NAVER_ID = Deno.env.get("NAVER_CLIENT_ID")!;
 const NAVER_SECRET = Deno.env.get("NAVER_CLIENT_SECRET")!;
-const MODEL = Deno.env.get("FOLLOWUP_MODEL") ?? "google/gemini-3.1-flash-lite";
+const MODEL = Deno.env.get("FOLLOWUP_MODEL") ?? "google/gemini-3.7-flash";
 
 type IssueReq = {
   key: string; title: string; summary: string;

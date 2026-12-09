@@ -1,7 +1,7 @@
 // supabase/functions/summarize/index.ts
 // 배포: supabase secrets set OPENROUTER_API_KEY=sk-or-...  →  supabase functions deploy summarize
 const OPENROUTER_KEY = (Deno.env.get("OPENROUTER_API_KEY") ?? "").trim();
-const MODEL = Deno.env.get("SUMMARY_MODEL") ?? "google/gemini-3.1-flash-lite";
+const MODEL = Deno.env.get("SUMMARY_MODEL") ?? "google/gemini-3.7-flash";
 
 const SYSTEM = `너는 스크랩 정리 도우미다. 한국어 JSON만 출력한다.
 {"title": "30자 이내 제목", "summary": "2~3문장 요약", "tags": ["최대 5개 명사 태그"]}

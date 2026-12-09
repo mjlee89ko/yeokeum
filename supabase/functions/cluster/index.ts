@@ -1,7 +1,7 @@
 // supabase/functions/cluster/index.ts
 // 배포: supabase functions deploy cluster  (OPENROUTER_API_KEY는 summarize와 공유)
 const OPENROUTER_KEY = (Deno.env.get("OPENROUTER_API_KEY") ?? "").trim();
-const MODEL = Deno.env.get("CLUSTER_MODEL") ?? "google/gemini-3.1-flash-lite";
+const MODEL = Deno.env.get("CLUSTER_MODEL") ?? "google/gemini-3.7-flash";
 
 const SYSTEM = `너는 뉴스 스크랩을 사건별로 묶는 편집자다. 한국어 JSON만 출력한다.
 {"match": "기존 사건 key 또는 null", "newTitle": "새 사건일 때 20자 이내 사건명, 아니면 null", "issueSummary": "이 기사까지 반영한 사건 한 줄 요약"}

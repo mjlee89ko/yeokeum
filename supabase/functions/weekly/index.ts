@@ -1,7 +1,7 @@
 // supabase/functions/weekly/index.ts
 // supabase functions deploy weekly
 const OR_KEY = (Deno.env.get("OPENROUTER_API_KEY") ?? "").trim();
-const MODEL = Deno.env.get("WEEKLY_MODEL") ?? "google/gemini-3.1-flash-lite";
+const MODEL = Deno.env.get("WEEKLY_MODEL") ?? "google/gemini-3.7-flash";
 
 const SYSTEM = `너는 개인 주간 매거진 편집자다. 해요체, 한국어 JSON만 출력한다.
 {
