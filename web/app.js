@@ -231,6 +231,7 @@ async function buildWeekly(force = false) {
   };
   db.magazines = db.magazines.filter((m) => m.week !== key);
   db.magazines.unshift(mag); save();
+  prepareAudio(mag.script);
   if (!force) notify("이번 주 매거진이 나왔어요", `담은 것 ${mag.itemCount}개를 엮었어요`, "./?tab=magazine");
 }
 
@@ -284,6 +285,14 @@ function speakDevice(text) {
   player = { stop: () => speechSynthesis.cancel(), loading: false };
   speechSynthesis.speak(u); render();
 }
+// 매거진이 나오면 목소리를 미리 만들어 폰에 저장 → ▶ 듣기가 바로 재생 (이미 있으면 비용 0)
+let preparing = null;
+function prepareAudio(text) {
+  if (!text || !aiReady() || preparing === text) return;
+  preparing = text;
+  (async () => { for (const part of chunks(text)) { try { await ttsBlob(part); } catch { break; } } preparing = null; })();
+}
+
 async function speak(text) {
   if (player) { player.stop(); player = null; render(); return; }
   if (!text) return;
@@ -560,3 +569,4 @@ render();
 enrich();
 document.addEventListener("visibilitychange", () => { if (!document.hidden) enrich(); });
 addEventListener("online", enrich);
+setTimeout(() => prepareAudio(db.magazines[0]?.script), 3000);
