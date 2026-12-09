@@ -31,6 +31,8 @@ function sourceOf(url) {
     [/instagram\.com$/, "인스타"], [/(^|\.)x\.com$|twitter\.com$/, "X"],
     [/threads\.(net|com)$/, "스레드"], [/youtube\.com$|youtu\.be$/, "유튜브"],
     [/blog\.naver\.com$/, "네이버 블로그"], [/news\.naver\.com$|n\.news\.naver\.com$/, "네이버 뉴스"],
+    [/cafe\.naver\.com$/, "네이버 카페"], [/cafe\.daum\.net$/, "다음 카페"], [/band\.us$/, "밴드"],
+    [/brunch\.co\.kr$/, "브런치"], [/story\.kakao\.com$/, "카카오스토리"], [/linkedin\.com$/, "링크드인"],
     [/daum\.net$/, "다음"], [/tiktok\.com$/, "틱톡"], [/facebook\.com$/, "페이스북"],
   ];
   for (const [re, name] of map) if (re.test(h)) return name;
@@ -300,12 +302,12 @@ function itemCard(i) {
 }
 
 const SRC_CLASS = { "인스타": "ig", "유튜브": "yt", "X": "x", "스레드": "x", "틱톡": "x",
-  "네이버 뉴스": "nv", "네이버 블로그": "nv", "다음": "nw", "페이스북": "fb" };
+  "네이버 뉴스": "nv", "네이버 블로그": "nv", "다음": "nw", "페이스북": "fb", "네이버 카페": "nv", "다음 카페": "nw", "밴드": "band", "브런치": "x", "카카오스토리": "ks", "링크드인": "fb" };
 function srcClass(s) { return SRC_CLASS[s] || "web"; }
 
 // 출처: 아는 SNS는 이름 그대로, 나머지 링크는 ‘주소로 저장’ 하나로
-const KNOWN_SRC = new Set(["인스타", "X", "스레드", "유튜브", "네이버 블로그", "네이버 뉴스", "다음", "틱톡", "페이스북"]);
-const srcOf = (i) => (KNOWN_SRC.has(i.source) ? i.source : "주소로 저장");
+const KNOWN_SRC = new Set(["인스타", "X", "스레드", "유튜브", "네이버 블로그", "네이버 뉴스", "다음", "틱톡", "페이스북", "네이버 카페", "다음 카페", "밴드", "브런치", "카카오스토리", "링크드인"]);
+const srcOf = (i) => { const s = sourceOf(i.url); return KNOWN_SRC.has(s) ? s : "주소로 저장"; };
 // 주제: 첫 번째 태그(대표 주제)만, 상위 7개 + 나머지는 ‘기타’
 const TOPIC_MAX = 7;
 function topTopics() {
