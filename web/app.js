@@ -295,7 +295,7 @@ function itemCard(i) {
     : i.summary ? `<div class="s">${esc(i.summary)}</div>` : "";
   return `<div class="card" data-open="${i.id}">
     <div class="row"><div class="h">${esc(i.title)}</div><button class="del" data-del="${i.id}">×</button></div>
-    <div class="c"><span class="src ${srcClass(i.source)}">${esc(i.source)}</span>${esc(hostOf(i.url))} · ${ago(i.createdAt)}</div>
+    <div class="c"><span class="src ${srcClass(srcOf(i))}">${esc(srcOf(i))}</span>${esc(hostOf(i.url))} · ${ago(i.createdAt)}</div>
     ${i.note ? `<div class="m">“${esc(i.note)}”</div>` : ""}${summary}${tags}</div>`;
 }
 
@@ -303,14 +303,24 @@ const SRC_CLASS = { "인스타": "ig", "유튜브": "yt", "X": "x", "스레드":
   "네이버 뉴스": "nv", "네이버 블로그": "nv", "다음": "nw", "페이스북": "fb" };
 function srcClass(s) { return SRC_CLASS[s] || "web"; }
 
-// 주제(태그) / 출처별 개수, 많은 순
-function counts(kind) {
+// 출처: 아는 SNS는 이름 그대로, 나머지 링크는 ‘주소로 저장’ 하나로
+const KNOWN_SRC = new Set(["인스타", "X", "스레드", "유튜브", "네이버 블로그", "네이버 뉴스", "다음", "틱톡", "페이스북"]);
+const srcOf = (i) => (KNOWN_SRC.has(i.source) ? i.source : "주소로 저장");
+// 주제: 첫 번째 태그(대표 주제)만, 상위 7개 + 나머지는 ‘기타’
+const TOPIC_MAX = 7;
+function topTopics() {
   const m = new Map();
-  for (const i of db.items) {
-    const keys = kind === "topic" ? [...new Set(i.tags)] : [i.source];
-    for (const k of keys) if (k) m.set(k, (m.get(k) || 0) + 1);
-  }
-  return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ko"));
+  for (const i of db.items) { const k = i.tags[0]; if (k) m.set(k, (m.get(k) || 0) + 1); }
+  return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ko")).slice(0, TOPIC_MAX).map(([k]) => k);
+}
+function topicOf(i, top) { const k = i.tags[0]; return !k ? "미분류" : top.includes(k) ? k : "기타"; }
+function keyOf(kind, i, top) { return kind === "topic" ? topicOf(i, top) : srcOf(i); }
+
+function counts(kind) {
+  const top = topTopics(), m = new Map();
+  for (const i of db.items) { const k = keyOf(kind, i, top); m.set(k, (m.get(k) || 0) + 1); }
+  const tail = new Set(["기타", "미분류", "주소로 저장"]);
+  return [...m].sort((a, b) => (tail.has(a[0]) - tail.has(b[0])) || b[1] - a[1] || a[0].localeCompare(b[0], "ko"));
 }
 
 function filterBar() {
@@ -332,8 +342,7 @@ function viewLibrary() {
   const q = query.toLowerCase();
   let list = db.items.filter((i) => !q ||
     [i.title, i.summary, i.note, i.source, ...i.tags].join(" ").toLowerCase().includes(q));
-  if (facet === "topic" && pick) list = list.filter((i) => i.tags.includes(pick));
-  if (facet === "source" && pick) list = list.filter((i) => i.source === pick);
+  if (facet !== "all" && pick) { const top = topTopics(); list = list.filter((i) => keyOf(facet, i, top) === pick); }
   return `<div class="top"><div class="big">저장함</div><div class="top-btns">
       <button class="ghost-btn" data-act="backup">백업</button>
       <button class="icon-btn" data-act="add">+</button></div></div>
