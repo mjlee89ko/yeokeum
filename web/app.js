@@ -13,7 +13,7 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() +
 const KEY = "yeokeum.v1";
 const db = Object.assign({ items: [], issues: [], magazines: [] },
   JSON.parse(localStorage.getItem(KEY) || "{}"));
-const save = () => localStorage.setItem(KEY, JSON.stringify(db));
+const save = () => { localStorage.setItem(KEY, JSON.stringify(db)); syncSoon(); };
 
 // ---------- 유틸 ----------
 function extractURL(text = "") {
@@ -412,7 +412,7 @@ function viewLibrary() {
       <button class="ghost-btn" data-act="backup">백업</button>
       <button class="icon-btn" data-act="add">+</button></div></div>
     <input class="search" id="q" placeholder="제목·태그·요약 검색" value="${esc(query)}">
-    ${installBanner()}${filterBar()}
+    ${installBanner()}${syncBanner()}${filterBar()}
     ${list.length ? list.map(itemCard).join("") : `<div class="empty"><img src="icons/mascot.png" alt="">
       <div>${q || pick ? "찾는 게 없어요" : "아직 담은 게 없어요.<br>SNS나 뉴스에서 공유 → 엮음을 눌러보세요."}</div></div>`}`;
 }
@@ -420,11 +420,16 @@ function viewLibrary() {
 // ---------- 백업 (폰을 바꾸거나 잃어버릴 때 대비) ----------
 function openBackup() {
   $("#bkInfo").textContent = `담은 것 ${db.items.length}개 · 사건 ${db.issues.length}개 · 매거진 ${db.magazines.length}개`;
+  const on = SYNC() === "on", d = daysSince("yeokeum.lastSync");
+  $("#bkSyncInfo").textContent = on ? `자동 동기화 켜짐 · ${d === null ? "곧 저장해요" : d === 0 ? "오늘 저장됨" : `${d}일 전 저장`}` : "자동 동기화 꺼짐 · 파일로 직접 챙겨주세요";
+  $("#bkSync").textContent = on ? "자동 동기화 끄기" : "자동 동기화 켜기";
+  $("#bkShowCode").hidden = !on;
   $("#backup").hidden = false;
 }
 async function exportBackup() {
   const d = new Date(), stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
   const name = `yeokeum-backup-${stamp}.json`;
+  localStorage.setItem("yeokeum.lastBackup", d.toISOString());
   const blob = new Blob([JSON.stringify({ app: "yeokeum", version: 1, exportedAt: d.toISOString(), ...db })], { type: "application/json" });
   const file = new File([blob], name, { type: "application/json" });
   // 폰: 공유 시트로 드라이브·카톡 나에게 보내기 등에 바로 저장
@@ -457,6 +462,75 @@ $("#bkExport").onclick = exportBackup;
 $("#bkImport").onclick = () => $("#bkFile").click();
 $("#bkFile").onchange = (e) => { const f = e.target.files[0]; if (f) importBackup(f); e.target.value = ""; };
 $("#bkClose").onclick = () => ($("#backup").hidden = true);
+
+// ---------- 동기화 (최초 1회 동의 → 자동 / 거절 → 수동 안내 + 7일 백업 알림) ----------
+// yeokeum.sync: "on" | "off" | 없음(아직 안 물어봄)
+function SYNC() { return localStorage.getItem("yeokeum.sync"); }
+function syncCode() { return localStorage.getItem("yeokeum.syncCode") || ""; }
+function newCode() {
+  const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789", r = crypto.getRandomValues(new Uint8Array(16));
+  return [...r].map((x) => A[x % A.length]).join("").match(/.{4}/g).join("-");
+}
+var syncTimer = null;
+function syncSoon() {
+  if (SYNC() !== "on" || !aiReady()) return;
+  clearTimeout(syncTimer); syncTimer = setTimeout(pushSync, 3000);
+}
+async function pushSync() {
+  try {
+    await callFn("sync", { action: "put", code: syncCode(), data: { app: "yeokeum", version: 1, ...db } });
+    localStorage.setItem("yeokeum.lastSync", new Date().toISOString());
+  } catch { /* 오프라인이면 다음 저장 때 다시 */ }
+}
+function daysSince(k) { const t = localStorage.getItem(k); return t ? Math.floor((Date.now() - new Date(t)) / 864e5) : null; }
+function syncBanner() {
+  if (SYNC() !== "off" || !db.items.length) return "";
+  const d = daysSince("yeokeum.lastBackup");
+  if (d !== null && d < 7) return "";
+  return `<div class="banner"><div><b>${d === null ? "아직 백업한 적이 없어요" : `백업한 지 ${d}일 됐어요`}</b><br>캐시를 지우거나 폰을 바꾸면 담은 게 사라져요.</div>
+    <button data-act="backup">백업</button></div>`;
+}
+function showSyncAsk() { $("#syncAsk").hidden = false; }
+async function turnOnSync(code) {
+  localStorage.setItem("yeokeum.sync", "on");
+  localStorage.setItem("yeokeum.syncCode", code || newCode());
+  $("#syncAsk").hidden = true;
+  showCode();
+  pushSync();
+}
+function showCode() {
+  $("#scCode").textContent = syncCode();
+  $("#syncCode").hidden = false;
+}
+async function restoreByCode() {
+  const code = prompt("다른 폰에서 쓰던 동기화 코드를 넣어주세요 (예: ABCD-EFGH-JKLM-NPQR)");
+  if (!code) return;
+  const c = code.toUpperCase().trim();
+  try {
+    const res = await callFn("sync", { action: "get", code: c });
+    const blob = new Blob([JSON.stringify(res.data)]);
+    await importBackup(new File([blob], "sync.json"));
+    localStorage.setItem("yeokeum.sync", "on"); localStorage.setItem("yeokeum.syncCode", c);
+    $("#syncAsk").hidden = true; $("#backup").hidden = true; pushSync(); render();
+  } catch { toast("그 코드로 저장된 게 없어요"); }
+}
+$("#saYes").onclick = () => turnOnSync();
+$("#saNo").onclick = () => { localStorage.setItem("yeokeum.sync", "off"); $("#syncAsk").hidden = true; $("#syncManual").hidden = false; render(); };
+$("#saRestore").onclick = restoreByCode;
+$("#smBackup").onclick = () => { $("#syncManual").hidden = true; exportBackup(); };
+$("#smOk").onclick = () => ($("#syncManual").hidden = true);
+$("#scCopy").onclick = async () => { try { await navigator.clipboard.writeText(syncCode()); toast("코드를 복사했어요"); } catch { toast("길게 눌러 복사해 주세요"); } };
+$("#scClose").onclick = () => ($("#syncCode").hidden = true);
+$("#bkSync").onclick = () => {
+  if (SYNC() === "on") {
+    if (!confirm("자동 동기화를 끌까요? 서버에 저장된 사본도 지워요.")) return;
+    callFn("sync", { action: "delete", code: syncCode() }).catch(() => {});
+    localStorage.setItem("yeokeum.sync", "off"); localStorage.removeItem("yeokeum.syncCode");
+    toast("자동 동기화를 껐어요"); openBackup(); render();
+  } else { $("#backup").hidden = true; turnOnSync(); }
+};
+$("#bkShowCode").onclick = () => { $("#backup").hidden = true; showCode(); };
+$("#bkRestore").onclick = restoreByCode;
 
 function unseen(i) { return i.followUps.filter((f) => !f.seen).length; }
 
@@ -570,3 +644,6 @@ enrich();
 document.addEventListener("visibilitychange", () => { if (!document.hidden) enrich(); });
 addEventListener("online", enrich);
 setTimeout(() => prepareAudio(db.magazines[0]?.script), 3000);
+navigator.storage?.persist?.();   // 크롬이 저장 공간을 함부로 비우지 않게
+if (!SYNC()) setTimeout(showSyncAsk, 1200);
+else if (SYNC() === "on") syncSoon();

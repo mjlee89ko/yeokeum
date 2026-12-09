@@ -12,7 +12,7 @@
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
-  <link rel="stylesheet" href="style.css?v=8">
+  <link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
   <main id="view"></main>
@@ -41,8 +41,12 @@
     <div class="sheet">
       <div class="grab"></div>
       <h2>백업</h2>
-      <div class="sub" style="padding:8px 0 0">엮음은 이 폰에만 저장돼요. 폰을 바꾸거나 잃어버려도 괜찮게 파일로 챙겨두세요.</div>
+      <div class="sub" style="padding:8px 0 0">자동 동기화를 켜면 알아서 서버에 저장돼요. 꺼져 있으면 파일로 직접 챙겨두세요.</div>
       <div class="sub" id="bkInfo" style="padding:6px 0 0"></div>
+      <div class="sub" id="bkSyncInfo" style="padding:6px 0 0;color:#1E1E1E;font-weight:600"></div>
+      <button id="bkSync" class="btn line" style="margin-top:12px">자동 동기화 켜기</button>
+      <button id="bkShowCode" class="btn ghost" hidden>내 동기화 코드 보기</button>
+      <button id="bkRestore" class="btn ghost">코드로 불러오기</button>
       <button id="bkExport" class="btn">백업 파일 내보내기</button>
       <button id="bkImport" class="btn line" style="margin-top:8px">백업 파일 불러오기</button>
       <input id="bkFile" type="file" accept="application/json,.json" hidden>
@@ -50,9 +54,43 @@
     </div>
   </div>
 
+
+  <div id="syncAsk" class="sheet-wrap" hidden>
+    <div class="sheet">
+      <div class="grab"></div>
+      <img src="icons/mascot.png" alt="" style="width:72px;height:72px;border-radius:50%;display:block;margin:4px auto 8px">
+      <h2 style="text-align:center">자동 동기화를 켤까요?</h2>
+      <div class="sub" style="padding:8px 0 0;line-height:1.6">담은 링크·요약·매거진을 엮음 서버에 자동으로 저장해요. 캐시를 지우거나 폰을 바꿔도 <b>동기화 코드</b> 하나로 되살릴 수 있어요.<br>코드를 아는 사람만 불러올 수 있어요. 언제든 끌 수 있고, 끄면 서버 사본도 지워요.</div>
+      <button id="saYes" class="btn">동의하고 켜기</button>
+      <button id="saNo" class="btn line" style="margin-top:8px">괜찮아요, 직접 챙길게요</button>
+      <button id="saRestore" class="btn ghost">다른 폰에서 쓰던 코드가 있어요</button>
+    </div>
+  </div>
+
+  <div id="syncManual" class="sheet-wrap" hidden>
+    <div class="sheet">
+      <div class="grab"></div>
+      <h2>직접 백업하는 방법</h2>
+      <div class="sub" style="padding:10px 0 0;line-height:1.7">1. 저장함 위 <b>백업</b> → <b>백업 파일 내보내기</b><br>2. 드라이브나 카톡 ‘나에게 보내기’에 저장<br>3. 새 폰에서는 <b>백업 파일 불러오기</b><br><br>백업한 지 7일이 지나면 저장함 맨 위에 알려드릴게요. 마음이 바뀌면 백업 화면에서 자동 동기화를 켤 수 있어요.</div>
+      <button id="smBackup" class="btn">지금 백업하기</button>
+      <button id="smOk" class="btn ghost">알겠어요</button>
+    </div>
+  </div>
+
+  <div id="syncCode" class="sheet-wrap" hidden>
+    <div class="sheet">
+      <div class="grab"></div>
+      <h2>자동 동기화를 켰어요</h2>
+      <div class="sub" style="padding:8px 0 0">새 폰에서 이 코드를 넣으면 그대로 돌아와요. 꼭 적어두세요.</div>
+      <div id="scCode" style="font:700 22px/1.4 ui-monospace,monospace;letter-spacing:1px;text-align:center;background:#fff;border:1.5px solid #1E1E1E;border-radius:14px;padding:14px;margin:14px 0 4px"></div>
+      <button id="scCopy" class="btn">코드 복사</button>
+      <button id="scClose" class="btn ghost">닫기</button>
+    </div>
+  </div>
+
   <div id="toast" class="toast" hidden></div>
 
-  <script src="config.js?v=8"></script>
-  <script src="app.js?v=8"></script>
+  <script src="config.js?v=9"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>
