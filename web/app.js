@@ -249,15 +249,62 @@ async function askNotify() {
 }
 
 // ---------- 음성 브리핑 ----------
-function speak(text) {
+// 1순위: Gemini 3.8 Flash TTS(서버 tts 함수) → 실패하면 폰 기본 음성으로
+const VOICE = () => localStorage.getItem("yeokeum.voice") || "Sulafat";
+let player = null;            // { stop, loading }
+function chunks(text) {
+  const sents = text.replace(/\s+/g, " ").match(/[^.!?。…]+[.!?。…]*\s*/g) || [text];
+  const out = []; let cur = "";
+  for (const t of sents) { if ((cur + t).length > 450 && cur) { out.push(cur.trim()); cur = ""; } cur += t; }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+async function ttsBlob(text) {
+  const key = `${CFG.SUPABASE_URL}/tts-cache/${VOICE()}/${encodeURIComponent(text.slice(0, 80))}-${text.length}`;
+  const cache = "caches" in window ? await caches.open("yeokeum-tts") : null;
+  const hit = cache && (await cache.match(key));
+  if (hit) return hit.blob();
+  const r = await fetch(`${CFG.SUPABASE_URL}/functions/v1/tts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${CFG.SUPABASE_ANON_KEY}`, apikey: CFG.SUPABASE_ANON_KEY, "x-yeokeum-code": localStorage.getItem("yeokeum.code") || "" },
+    body: JSON.stringify({ text, voice: VOICE() }),
+  });
+  if (!r.ok) throw new Error("tts " + r.status);
+  const blob = await r.blob();
+  if (cache) await cache.put(key, new Response(blob, { headers: { "Content-Type": "audio/wav" } }));
+  return blob;
+}
+function speakDevice(text) {
   if (!("speechSynthesis" in window)) { toast("음성을 지원하지 않는 브라우저예요"); return; }
-  if (speechSynthesis.speaking) { speechSynthesis.cancel(); render(); return; }
   const u = new SpeechSynthesisUtterance(text);
   u.lang = "ko-KR"; u.rate = 1.0;
   const ko = speechSynthesis.getVoices().find((v) => v.lang?.startsWith("ko"));
   if (ko) u.voice = ko;
-  u.onend = render;
+  u.onend = () => { player = null; render(); };
+  player = { stop: () => speechSynthesis.cancel(), loading: false };
   speechSynthesis.speak(u); render();
+}
+async function speak(text) {
+  if (player) { player.stop(); player = null; render(); return; }
+  if (!text) return;
+  if (!aiReady()) { speakDevice(text); return; }
+  const parts = chunks(text); let stopped = false, audio = null;
+  player = { stop: () => { stopped = true; audio?.pause(); }, loading: true }; render();
+  try {
+    let next = ttsBlob(parts[0]);
+    for (let i = 0; i < parts.length && !stopped; i++) {
+      const blob = await next;
+      if (i + 1 < parts.length) next = ttsBlob(parts[i + 1]);   // 다음 문단 미리 받기
+      if (stopped) break;
+      audio = new Audio(URL.createObjectURL(blob));
+      if (player) { player.loading = false; render(); }
+      await new Promise((ok) => { audio.onended = ok; audio.onpause = ok; audio.play().catch(ok); });
+      URL.revokeObjectURL(audio.src);
+    }
+  } catch (e) {
+    if (!stopped) { toast("AI 목소리를 못 불러와서 기본 음성으로 읽어요"); player = null; speakDevice(text); return; }
+  }
+  player = null; render();
 }
 
 // ---------- 화면 ----------
@@ -445,12 +492,12 @@ function viewMagazine() {
   const make = `<button class="btn line" data-act="weekly" style="width:calc(100% - 32px);margin:14px 16px">지금 만들기</button>`;
   if (!m) return `<div class="top"><div class="big">매거진</div></div>${notifyBtn}
     <div class="empty"><img src="icons/mascot.png" alt=""><div>매주 일요일 오전 9시에<br>한 주 동안 담은 걸 엮어 드려요</div></div>${make}`;
-  const w = new Date(m.week), speaking = "speechSynthesis" in window && speechSynthesis.speaking;
+  const w = new Date(m.week), speaking = !!player;
   return `<div class="top"><div class="big">매거진</div></div>${notifyBtn}
     <div class="mag-hero"><img src="icons/mascot.png" alt=""><div>
       <div class="c" style="color:#555">${w.getMonth() + 1}월 ${w.getDate()}일 주 · 담은 것 ${m.itemCount}개</div>
       <div class="h">이번 주 엮음</div>
-      ${m.script ? `<button class="play" data-act="speak">${speaking ? "■ 멈추기" : "▶ 듣기"}</button>` : ""}</div></div>
+      ${m.script ? `<button class="play" data-act="speak">${speaking ? (player.loading ? "… 준비 중" : "■ 멈추기") : "▶ 듣기"}</button>` : ""}</div></div>
     ${m.issues.length ? `<div class="sec">사건은 이렇게 흘러갔어요</div>` + m.issues.map((i) =>
       `<div class="card" data-issue="${i.key}"><div class="h">${esc(i.title)}</div><div class="s">${esc(i.blurb)}</div>
        ${i.updates ? `<div class="t">새 소식 ${i.updates}건</div>` : ""}</div>`).join("") : ""}

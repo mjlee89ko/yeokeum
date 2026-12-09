@@ -1,5 +1,5 @@
 // 엮음 서비스 워커: 앱 껍데기 캐시 + 알림 클릭 처리
-const CACHE = "yeokeum-v6";
+const CACHE = "yeokeum-v7";
 // 하위 경로(GitHub Pages /yeokeum/)에서도 동작하도록 상대 경로
 const SHELL = [
   "./", "index.html", "style.css", "app.js", "config.js", "manifest.webmanifest",
@@ -14,7 +14,7 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      Promise.all(keys.filter((k) => k !== CACHE && k !== "yeokeum-tts").map((k) => caches.delete(k))))
   );
   self.clients.claim();
 });
