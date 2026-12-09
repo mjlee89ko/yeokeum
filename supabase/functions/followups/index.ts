@@ -2,8 +2,8 @@
 // supabase secrets set NAVER_CLIENT_ID=... NAVER_CLIENT_SECRET=...
 // supabase functions deploy followups
 const OR_KEY = (Deno.env.get("OPENROUTER_API_KEY") ?? "").trim();
-const NAVER_ID = Deno.env.get("NAVER_CLIENT_ID")!;
-const NAVER_SECRET = Deno.env.get("NAVER_CLIENT_SECRET")!;
+const NAVER_ID = Deno.env.get("NAVER_CLIENT_ID") ?? "";
+const NAVER_SECRET = Deno.env.get("NAVER_CLIENT_SECRET") ?? "";
 const MODEL = Deno.env.get("FOLLOWUP_MODEL") ?? "google/gemini-3.7-flash";
 
 type IssueReq = {
@@ -36,7 +36,7 @@ async function llm(system: string, user: string): Promise<any> {
 
 async function makeQuery(i: IssueReq): Promise<string> {
   const o = await llm(
-    `네이버 뉴스 검색어를 만든다. JSON {"query": "핵심 고유명사 2~4개를 공백으로"} 만 출력.`,
+    `뉴스 검색어를 만든다. JSON {"query": "핵심 고유명사 2~4개를 공백으로"} 만 출력.`,
     `사건: ${i.title}\n${i.summary}`,
   );
   return String(o.query || i.title).slice(0, 60);
@@ -57,11 +57,35 @@ async function searchNaver(q: string): Promise<Article[]> {
   }));
 }
 
+// 네이버 키가 없으면 Google 뉴스 RSS(무료, 키 없음, 개인용)로 찾는다
+async function searchGoogleNews(q: string): Promise<Article[]> {
+  const u = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=ko&gl=KR&ceid=KR:ko`;
+  try {
+    const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return [];
+    const xml = await r.text();
+    const tag = (b: string, t: string) =>
+      b.match(new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`))?.[1]?.replace(/<!\[CDATA\[|\]\]>/g, "") ?? "";
+    return [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 20).map((m) => {
+      const b = m[1];
+      const src = clean(tag(b, "source"));
+      return {
+        title: clean(tag(b, "title")),
+        url: clean(tag(b, "link")),
+        desc: src,
+        publishedAt: iso(new Date(tag(b, "pubDate") || Date.now())),
+      };
+    });
+  } catch { return []; }
+}
+
+const searchNews = (q: string) => (NAVER_ID && NAVER_SECRET) ? searchNaver(q) : searchGoogleNews(q);
+
 async function checkIssue(i: IssueReq) {
   const query = i.query || await makeQuery(i);
   const since = new Date(i.since).getTime();
   const known = new Set(i.known);
-  const fresh = (await searchNaver(query))
+  const fresh = (await searchNews(query))
     .filter((a) => new Date(a.publishedAt).getTime() > since && !known.has(a.url))
     .slice(0, 10);
   if (!fresh.length) return { key: i.key, query, articles: [] };
