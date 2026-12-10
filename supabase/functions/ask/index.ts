@@ -120,8 +120,8 @@ Deno.serve(cors(async (req) => {
     ]);
     const msgs = (sys: string) => [{ role: "system", content: sys }, { role: "user", content: ctx }, ...past,
       { role: "user", content: `질문: ${clip(question, 300)}` }];
-    const open = (sys: string, web = false) => fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
+    const open = (sys: string, web = false, signal?: AbortSignal) => fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST", signal,
       headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: MODEL, provider: { sort: "latency" }, stream: true, max_tokens: 900, reasoning: { effort: EFFORT },
@@ -143,6 +143,9 @@ Deno.serve(cors(async (req) => {
       }
     }
     if (FORCEWEB) { const rw = await open(ASK_WEB, true); return new Response(rw.body, { headers: { "Content-Type": "text/plain" } }); }
+    // 속도: 글로 답할지 판단하는 동안 웹 검색도 동시에 시작 (글로 답하면 검색은 취소). 질문당 약 $0.012 (그녀 결정 2026-12-10)
+    const webAbort = new AbortController();
+    const webP = open(ASK_WEB, true, webAbort.signal).catch(() => null);
     const r1 = await open(ASK_STREAM);
     if (!r1.ok || !r1.body) return Response.json({ error: `openrouter ${r1.status}` }, { status: 502 });
     const enc = new TextEncoder();
@@ -157,14 +160,15 @@ Deno.serve(cors(async (req) => {
           if (t.length >= 10 || !"<<SEARCH>>".startsWith(t)) {
             decided = true; search = t.startsWith("<<SEARCH>>");
             if (search) break;
+            webAbort.abort();
             ctrl.enqueue(enc.encode(head));
           }
         }
-        if (!decided) { if (head.trimStart().startsWith("<<SEARCH")) search = true; else if (head) ctrl.enqueue(enc.encode(head)); }
+        if (!decided) { if (head.trimStart().startsWith("<<SEARCH")) search = true; else { webAbort.abort(); if (head) ctrl.enqueue(enc.encode(head)); } }
         if (search) {
           ctrl.enqueue(enc.encode("담긴 글에 없어서 찾아봤어요. "));
-          const r2 = await open(ASK_WEB, true);
-          if (r2.ok && r2.body) { for await (const p of pieces(r2)) ctrl.enqueue(enc.encode(p)); }
+          const r2 = await webP;
+          if (r2 && r2.ok && r2.body) { for await (const p of pieces(r2)) ctrl.enqueue(enc.encode(p)); }
           else ctrl.enqueue(enc.encode("검색을 못 했어요. 잠시 뒤 다시 물어봐 주세요."));
         }
         ctrl.close();
