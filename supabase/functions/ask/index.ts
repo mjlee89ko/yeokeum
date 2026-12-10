@@ -45,24 +45,26 @@ type Doc = { title: string; summary?: string; kind: string; date: string };
 const KIND: Record<string, string> = { mine: "내가 담음", follow: "후속", related: "관련" };
 const clip = (s = "", n = 300) => String(s).slice(0, n);
 
-function context(target: Doc & { url?: string }, flow: Doc[], issue: string, page: string) {
+function context(target: Doc & { url?: string; points?: string[] }, flow: Doc[], issue: string, page: string) {
   const list = flow.slice(0, 20).map((d, i) =>
     `[${i + 1}] ${d.date} · ${KIND[d.kind] ?? d.kind} · ${clip(d.title, 90)} — ${clip(d.summary, 200)}`).join("\n");
   return `이야기 흐름: ${issue}
 [0] 지금 보는 글: ${target.date} · ${KIND[target.kind] ?? target.kind} · ${target.title}
-요약: ${clip(target.summary, 300)}
-본문 일부: ${page || "(못 읽음)"}
+요약: ${clip(target.summary, 300)}${target.points?.length ? `\n핵심: ${target.points.map((p: string) => clip(p, 60)).join(" / ")}` : ""}
+${page ? `본문 일부: ${page}` : ""}
 
 같은 흐름의 다른 글:
 ${list || "(없음)"}`;
 }
 
+let EFFORT = "minimal";   // 생각 단계를 최소로: 답이 2배 빨라짐 (6s→2s, 2026-12-10 측정)
 async function llm(system: string, user: string, history: { role: string; content: string }[] = []) {
   const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model: MODEL, response_format: { type: "json_object" }, max_tokens: 900,
+      ...(EFFORT ? { reasoning: { effort: EFFORT } } : {}),
       messages: [{ role: "system", content: system }, { role: "user", content: user }, ...history],
     }),
   });
@@ -77,6 +79,13 @@ const BRIEF = `너는 뉴스 스크랩 앱 '엮음'의 정리 도우미다. 한�
  "chips":["사용자가 이 글에 대해 물어볼 만한 짧은 질문 3개, 각 12자 이내, 반말 의문형"]}
 주어진 글에 없는 사실은 지어내지 않는다. 본문을 못 읽었으면 제목과 요약만으로 짧게 쓴다.`;
 
+const ASK_STREAM = `너는 뉴스 스크랩 앱 '엮음'의 질문 도우미다.
+먼저 답을 2~4문장으로 쓴다. 모든 문장은 ~해요/~예요/~어요로 끝맺는 해요체(~습니다 금지). 질문에 바로 답하고 군더더기 없이 쓴다.
+답 다음 줄에 <<META>> 를 쓰고, 이어서 JSON 한 줄만 쓴다:
+{"sources":[근거로 쓴 글 번호들, 0=지금 보는 글],"memo":"메모용 한 줄 30자 이내 명사형. 글에 답이 없었으면 '확인 필요: 질문 요지'","chips":["이어서 물어볼 짧은 질문 2개, 12자 이내"]}
+규칙: 아래 글들에 있는 내용으로만 답한다. 글에 없으면 "담긴 글에는 그 내용이 없어요"라고 말하고 짐작하지 않는다.
+확정되지 않은 것은 확정처럼 말하지 않는다. 투자·법률 조언처럼 단정하지 않는다.`;
+
 const ASK = `너는 뉴스 스크랩 앱 '엮음'의 질문 도우미다. 한국어 JSON만 출력한다.
 {"answer":"2~4문장. 모든 문장을 ~해요/~예요/~어요로 끝맺는 해요체 (~습니다 금지)", "sources":[근거로 쓴 글 번호들, 0=지금 보는 글],
  "memo":"이 답을 메모로 남길 때 쓸 한 줄, 30자 이내, 명사형. 글에 답이 없었으면 '확인 필요: 질문 요지'", "chips":["이어서 물어볼 짧은 질문 2개, 12자 이내"]}
@@ -85,10 +94,47 @@ const ASK = `너는 뉴스 스크랩 앱 '엮음'의 질문 도우미다. 한국
 
 Deno.serve(cors(async (req) => {
   if (req.method !== "POST") return new Response("POST only", { status: 405 });
-  const { mode = "brief", target, flow = [], issue = "", question = "", history = [] } = await req.json();
+  const { mode = "brief", target, flow = [], issue = "", question = "", history = []} = await req.json();
   if (!target?.title) return Response.json({ error: "target required" }, { status: 400 });
-  const page = target.url ? await readPage(target.url) : "";
+  // 원문은 처음 요약(brief) 때만 읽는다. 질문 땐 요약·핵심만 써서 바로 답 시작
+  const page = mode === "brief" && target.url ? await readPage(target.url) : "";
   const ctx = context(target, flow, issue, page);
+
+  if (mode === "ask_stream") {
+    if (!question) return Response.json({ error: "question required" }, { status: 400 });
+    const past = (history as { q: string; a: string }[]).slice(-4).flatMap((h) => [
+      { role: "user", content: `질문: ${clip(h.q, 200)}` },
+      { role: "assistant", content: clip(h.a, 600) },
+    ]);
+    const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: MODEL, stream: true, max_tokens: 900, reasoning: { effort: EFFORT },
+        messages: [{ role: "system", content: ASK_STREAM }, { role: "user", content: ctx }, ...past,
+          { role: "user", content: `질문: ${clip(question, 300)}` }],
+      }),
+    });
+    if (!r.ok || !r.body) return Response.json({ error: `openrouter ${r.status}` }, { status: 502 });
+    // OpenRouter SSE → 글자만 흘려보내기 (text/plain)
+    const enc = new TextEncoder(), dec = new TextDecoder();
+    const stream = new ReadableStream({
+      async start(ctrl) {
+        const rd = r.body!.getReader(); let buf = "";
+        while (true) {
+          const { done, value } = await rd.read(); if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n"); buf = lines.pop() ?? "";
+          for (const ln of lines) {
+            if (!ln.startsWith("data: ") || ln.includes("[DONE]")) continue;
+            try { const d = JSON.parse(ln.slice(6)).choices?.[0]?.delta?.content; if (d) ctrl.enqueue(enc.encode(d)); } catch { /* 주석 줄 */ }
+          }
+        }
+        ctrl.close();
+      },
+    });
+    return new Response(stream, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" } });
+  }
 
   if (mode === "ask") {
     if (!question) return Response.json({ error: "question required" }, { status: 400 });

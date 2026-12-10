@@ -577,6 +577,7 @@ function viewTimeline(key) {
   ].sort((a, b) => b.t.localeCompare(a.t));
   // 열어본 순간 읽음 처리 (다음 렌더부터 NEW 사라짐)
   setTimeout(() => { iss.followUps.forEach((f) => (f.seen = true)); save(); updateBadge(); }, 0);
+  if (!viewTimeline.pf?.has(key)) { (viewTimeline.pf ||= new Set()).add(key); setTimeout(() => prefetchBriefs(key), 300); }
   const seg = `<div class="seg" style="margin-top:4px"><button data-act="tlview" data-v="flow" class="${tlView === "flow" ? "on" : ""}">흐름</button><button data-act="tlview" data-v="map" class="${tlView === "map" ? "on" : ""}">맵</button></div>`;
   return `<button class="back" data-act="back">‹ 타임라인</button>
     <div class="top" style="padding-top:6px"><div class="big" style="font-size:24px">${esc(iss.title)}</div></div>
@@ -712,7 +713,7 @@ function ctxOf(key, url) {
     ...iss.followUps.filter((x) => x !== f).map((x) => ({ t: x.publishedAt, title: cleanTitle(x.title), summary: x.summary || "", kind: kindOf(x) })),
   ].sort((a, b) => (a.t || "").localeCompare(b.t || "")).slice(-20);
   const flow = docs.map((d) => ({ title: d.title, summary: d.summary, kind: d.kind, date: md(d.t) }));
-  const target = { title: cleanTitle(f.title), url: f.url, summary: f.summary || "", kind: kindOf(f), date: md(f.publishedAt) };
+  const target = { title: cleanTitle(f.title), url: f.url, summary: f.summary || "", kind: kindOf(f), date: md(f.publishedAt), points: f.brief?.points || [] };
   return { iss, f, flow, target };
 }
 const outletOf = (t = "") => (t.match(/\s-\s([^-]{1,20})$/) || [])[1] || "";
@@ -725,10 +726,22 @@ function openInfo(key, url) {
   const c = ctxOf(key, url); if (!c) return;
   infoCtx = { key, url }; c.f.seen = true;
   overlayPush(); $("#info").hidden = false; drawInfo();
-  if (!c.f.brief || c.f.brief.n !== c.flow.length) loadBrief(c);
+  if (!c.f.brief?.points || c.f.brief.n !== c.flow.length) loadBrief(c);
 }
-async function loadBrief(c) {
-  if (!aiReady()) return;
+const briefing = new Map();   // url → 진행 중인 요청 (미리 받기와 겹치지 않게)
+function loadBrief(c) {
+  if (!aiReady()) return Promise.resolve();
+  if (!briefing.has(c.f.url)) briefing.set(c.f.url, fetchBrief(c).finally(() => briefing.delete(c.f.url)));
+  return briefing.get(c.f.url);
+}
+// 타임라인을 열면 안 본 후속·관련 3개까지 요약을 미리 받아둠 → 누르면 바로 뜸
+async function prefetchBriefs(key) {
+  const iss = db.issues.find((i) => i.key === key); if (!iss || !aiReady() || !navigator.onLine) return;
+  const todo = iss.followUps.filter((f) => !f.brief?.points)
+    .sort((a, b) => (b.taste || 0) - (a.taste || 0) || (b.publishedAt || "").localeCompare(a.publishedAt || "")).slice(0, 3);
+  await Promise.all(todo.map((f) => { const c = ctxOf(key, f.url); return c && loadBrief(c); }));
+}
+async function fetchBrief(c) {
   try {
     const r = await callFn("ask", { mode: "brief", issue: c.iss.title, target: c.target, flow: c.flow });
     c.f.brief = { ...r, n: c.flow.length, at: new Date().toISOString() }; save();
@@ -741,7 +754,8 @@ function drawInfo() {
   const cnt = (k) => flow.filter((d) => d.kind === k).length;
   const loading = !b || (b.n !== flow.length && !b.failed && !b.points);
   const pts = b?.points?.length ? `<ul>${b.points.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>`
-    : loading ? `<div class="ld">AI가 읽는 중…</div>` : `<p>${esc(f.summary || "요약을 못 만들었어요")}</p>`;
+    : loading && !f.summary ? `<div class="ld">AI가 읽는 중…</div>`
+    : `<p>${esc(f.summary || "요약을 못 만들었어요")}</p>${loading ? `<div class="ld" style="margin-top:6px;font-size:12.5px">AI가 더 정리하는 중…</div>` : ""}`;
   const ctx = b?.context ? `<p>${esc(b.context)}</p>` : loading ? `<div class="ld">흐름을 엮는 중…</div>` : `<p>${esc(c.iss.summary || "")}</p>`;
   const chips = (b?.chips || []).map((q) => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("");
   $("#infoBody").innerHTML = `<div class="grab"></div>
@@ -797,6 +811,13 @@ $("#ask").addEventListener("click", (e) => {
     x.saved = true; save(); drawAsk(); toast("흐름에 메모로 남겼어요");
   }
 });
+function drawLive(x) {
+  if ($("#ask").hidden) return;
+  const bas = document.querySelectorAll("#askLog .ba"), b = bas[bas.length - 1];
+  if (!b) return;
+  b.textContent = x.a || "";
+  const log = $("#askLog"); log.scrollTop = log.scrollHeight;
+}
 let asking = false;
 async function sendQ(q) {
   const c = infoCtx && ctxOf(infoCtx.key, infoCtx.url); if (!c || asking) return;
@@ -804,10 +825,26 @@ async function sendQ(q) {
   const f = c.f; f.qa = f.qa || [];
   const x = { q, a: null, at: new Date().toISOString() }; f.qa.push(x); asking = true; drawAsk();
   try {
-    const r = await callFn("ask", { mode: "ask", issue: c.iss.title, target: c.target, flow: c.flow, question: q,
-      history: f.qa.filter((y) => y !== x && y.a && !y.err).map((y) => ({ q: y.q, a: y.a })) });
-    x.a = r.answer; x.memo = r.memo; x.chips = r.chips || [];
-    x.src = (r.sources || []).map((i) => srcLabel(c, i)).filter(Boolean);
+    const r = await fetch(`${CFG.SUPABASE_URL}/functions/v1/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${CFG.SUPABASE_ANON_KEY}`, apikey: CFG.SUPABASE_ANON_KEY, "x-yeokeum-code": localStorage.getItem("yeokeum.code") || "" },
+      body: JSON.stringify({ mode: "ask_stream", issue: c.iss.title, target: c.target, flow: c.flow, question: q,
+        history: f.qa.filter((y) => y !== x && y.a && !y.err).map((y) => ({ q: y.q, a: y.a })) }),
+    });
+    if (!r.ok || !r.body) throw new Error("ask " + r.status);
+    // 글자가 오는 대로 바로 보여주기
+    const rd = r.body.getReader(), dec = new TextDecoder(); let full = "", last = 0;
+    while (true) {
+      const { done, value } = await rd.read(); if (done) break;
+      full += dec.decode(value, { stream: true });
+      x.a = full.split("<<META>>")[0].trim() || null;
+      if (Date.now() - last > 60) { last = Date.now(); drawLive(x); }
+    }
+    const [ans, meta = ""] = full.split("<<META>>");
+    x.a = ans.trim() || "답을 만들지 못했어요.";
+    let m = {}; try { m = JSON.parse((meta.match(/\{[\s\S]*\}/) || ["{}"])[0]); } catch { /* 메타 없음 */ }
+    x.memo = String(m.memo || "").slice(0, 60); x.chips = (m.chips || []).slice(0, 2).map(String);
+    x.src = (m.sources || []).map(Number).filter((i) => i >= 0 && i <= c.flow.length).slice(0, 3).map((i) => srcLabel(c, i)).filter(Boolean);
   } catch (e) { console.warn(e); x.a = "답을 못 받아왔어요. 잠시 뒤 다시 물어봐 주세요."; x.err = true; }
   asking = false;
   f.qa = f.qa.filter((y) => !y.err || y === x).slice(-20); save();
