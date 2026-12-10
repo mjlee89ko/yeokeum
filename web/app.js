@@ -573,7 +573,7 @@ function viewTimeline(key) {
   if (!iss) { openIssue = null; return viewIssues(); }
   const evs = [
     ...db.items.filter((x) => x.issueKey === key).map((x) => ({ t: x.createdAt, title: x.title, s: x.summary, url: x.url, id: x.id, mine: true, why: x.linkReason, src: x.source })),
-    ...iss.followUps.map((f) => ({ t: f.publishedAt, title: f.title, s: f.summary, url: f.url, mine: false, isNew: !f.seen, kind: kindOf(f), why: f.reason, taste: f.taste || 0 })),
+    ...iss.followUps.map((f) => ({ t: f.publishedAt, title: f.title, s: f.summary, url: f.url, mine: false, isNew: !f.seen, kind: kindOf(f), why: f.reason, taste: f.taste || 0, memos: f.memos })),
   ].sort((a, b) => b.t.localeCompare(a.t));
   // 열어본 순간 읽음 처리 (다음 렌더부터 NEW 사라짐)
   setTimeout(() => { iss.followUps.forEach((f) => (f.seen = true)); save(); updateBadge(); }, 0);
@@ -588,11 +588,11 @@ function viewTimeline(key) {
 
 function viewFlow(evs) {
   return `<div class="tl">${evs.map((e) => `<div class="ev ${e.mine ? "" : e.kind === "related" ? "fu rel" : "fu"}"><span class="dot"></span>
-      <a href="${esc(e.url)}" target="_blank" rel="noopener" ${e.id ? `data-opened="${e.id}"` : ""}>
+      <a href="${esc(e.url)}" target="_blank" rel="noopener" ${e.id ? `data-opened="${e.id}"` : `data-fu="${esc(e.url)}"`}>
       <div class="c">${ago(e.t)} · ${e.mine ? `내가 담음${e.src ? ` · ${esc(e.src)}` : ""}` : e.kind === "related" ? "관련" : "후속"}${e.isNew ? '<span class="new">NEW</span>' : ""}${e.taste >= 70 ? `<span class="tq">취향 ${e.taste}%</span>` : ""}</div>
       <div class="h" style="font-size:15px">${esc(e.title)}</div>
       ${e.s ? `<div class="s">${esc(e.s)}</div>` : ""}
-      ${e.why ? `<div class="why">↳ ${esc(e.why)}</div>` : ""}</a></div>`).join("")}</div>`;
+      ${e.why ? `<div class="why">↳ ${esc(e.why)}</div>` : ""}${memoHTML(e.memos)}</a></div>`).join("")}</div>`;
 }
 
 // C안: 가운데 줄기 = 시간순(내가 담음·후속), 관련 새 정보 = 그 시점 옆 곁가지 (취향순, 2개까지 보이고 나머진 접힘)
@@ -610,12 +610,12 @@ function viewMap(evs) {
     const br = branches[j], key = n.url, open = openBranches.has(key);
     const shown = open ? br : br.slice(0, 2);
     return `<div class="mm-node ${n.mine ? "" : "fu"}"><span class="dot"></span>
-      <a href="${esc(n.url)}" target="_blank" rel="noopener" ${n.id ? `data-opened="${n.id}"` : ""}>
+      <a href="${esc(n.url)}" target="_blank" rel="noopener" ${n.id ? `data-opened="${n.id}"` : `data-fu="${esc(n.url)}"`}>
         <div class="c">${md(n.t)} · ${n.mine ? `내가 담음${n.src ? ` · ${esc(n.src)}` : ""}` : "후속"}${n.isNew ? '<span class="new">NEW</span>' : ""}</div>
-        <div class="h">${esc(cleanTitle(n.title))}</div></a>
-      ${shown.map((r) => `<a class="mm-br" href="${esc(r.url)}" target="_blank" rel="noopener">
+        <div class="h">${esc(cleanTitle(n.title))}</div>${memoHTML(n.memos)}</a>
+      ${shown.map((r) => `<a class="mm-br" href="${esc(r.url)}" target="_blank" rel="noopener" data-fu="${esc(r.url)}">
         <div class="t"><b>관련</b> ${esc(cleanTitle(r.title))}</div>
-        <div class="m">${r.why ? esc(r.why) : md(r.t)}${r.taste >= 70 ? `<span class="tq">취향 ${r.taste}%</span>` : ""}${r.isNew ? '<span class="new">NEW</span>' : ""}</div></a>`).join("")}
+        <div class="m">${r.why ? esc(r.why) : md(r.t)}${r.taste >= 70 ? `<span class="tq">취향 ${r.taste}%</span>` : ""}${r.isNew ? '<span class="new">NEW</span>' : ""}</div>${memoHTML(r.memos)}</a>`).join("")}
       ${br.length > 2 ? `<button class="mm-more" data-act="branch" data-k="${esc(key)}">${open ? "접기" : `+ ${br.length - 2}개 더 보기`}</button>` : ""}
     </div>`;
   }).join("")}</div>`;
@@ -637,6 +637,8 @@ function viewMagazine() {
     ${m.issues.length ? `<div class="sec">사건은 이렇게 흘러갔어요</div>` + m.issues.map((i) =>
       `<div class="card" data-issue="${i.key}"><div class="h">${esc(i.title)}</div><div class="s">${esc(i.blurb)}</div>
        ${i.updates ? `<div class="t">새 소식 ${i.updates}건</div>` : ""}</div>`).join("") : ""}
+    ${(() => { const qs = weekMemos(m.week); return qs.length ? `<div class="sec">내가 궁금했던 것</div>` + qs.map((q) =>
+      `<div class="card" data-issue="${q.key}"><div class="c">${esc(q.issue)} · ${esc(cleanTitle(q.title))}</div><div class="s">✎ ${esc(q.text)}</div></div>`).join("") : ""; })()}
     ${m.revisit.length ? `<div class="sec">담아두고 안 본 것</div>` + m.revisit.map((r) => {
       const it = db.items.find((x) => x.url === r.url);
       return `<div class="card" ${it ? `data-open="${it.id}"` : ""}><div class="h" style="font-size:15px">${esc(r.title)}</div>
@@ -662,8 +664,9 @@ function render() {
 }
 
 $("#view").addEventListener("click", async (e) => {
-  const el = e.target.closest("[data-del],[data-open],[data-issue],[data-act],[data-opened],[data-facet],[data-pick]");
+  const el = e.target.closest("[data-fu],[data-del],[data-open],[data-issue],[data-act],[data-opened],[data-facet],[data-pick]");
   if (!el) return;
+  if (el.dataset.fu) { e.preventDefault(); return openInfo(openIssue, el.dataset.fu); }
   if (el.dataset.facet) return setFilter(el.dataset.facet, "");
   if (el.dataset.pick != null) return setFilter(facet, pick === el.dataset.pick ? "" : el.dataset.pick);
   if (el.dataset.del) { e.stopPropagation(); return delItem(el.dataset.del); }
@@ -686,6 +689,130 @@ $("#view").addEventListener("click", async (e) => {
     catch (err) { toast(aiReady() ? "만들지 못했어요" : "config.js에 Supabase를 넣어주세요"); }
   }
 });
+
+
+// ---------- 정보 요약 시트 + AI 묻기 (v12) ----------
+// 타임라인에서 후속·관련을 누르면: 이 글 요약 + 이 흐름 요약 → 질문하면 이 흐름 글만 근거로 답
+const KIND_KO = { mine: "내가 담음", follow: "후속", related: "관련" };
+let infoCtx = null;              // { key, url }
+function memoHTML(memos) {
+  return (memos || []).map((m) => `<div class="memo">✎ 내 메모 · ${esc(m.text)}</div>`).join("");
+}
+function weekMemos(week) {
+  const since = new Date(week).getTime(), out = [];
+  for (const i of db.issues) for (const f of i.followUps) for (const m of f.memos || [])
+    if (new Date(m.at).getTime() >= since) out.push({ key: i.key, issue: i.title, title: f.title, text: m.text });
+  return out.slice(0, 6);
+}
+function ctxOf(key, url) {
+  const iss = db.issues.find((i) => i.key === key); if (!iss) return null;
+  const f = iss.followUps.find((x) => x.url === url); if (!f) return null;
+  const docs = [
+    ...db.items.filter((x) => x.issueKey === key).map((x) => ({ t: x.createdAt, title: x.title, summary: x.summary || "", kind: "mine" })),
+    ...iss.followUps.filter((x) => x !== f).map((x) => ({ t: x.publishedAt, title: cleanTitle(x.title), summary: x.summary || "", kind: kindOf(x) })),
+  ].sort((a, b) => (a.t || "").localeCompare(b.t || "")).slice(-20);
+  const flow = docs.map((d) => ({ title: d.title, summary: d.summary, kind: d.kind, date: md(d.t) }));
+  const target = { title: cleanTitle(f.title), url: f.url, summary: f.summary || "", kind: kindOf(f), date: md(f.publishedAt) };
+  return { iss, f, flow, target };
+}
+const outletOf = (t = "") => (t.match(/\s-\s([^-]{1,20})$/) || [])[1] || "";
+function overlayPush() { if (!history.state?.ov) history.pushState({ ov: 1 }, ""); }
+function overlayClose() { if (history.state?.ov) history.back(); else closeOverlays(); }
+function closeOverlays() { $("#info").hidden = true; $("#ask").hidden = true; infoCtx = null; render(); }
+addEventListener("popstate", () => { if (!$("#info").hidden || !$("#ask").hidden) closeOverlays(); });
+
+function openInfo(key, url) {
+  const c = ctxOf(key, url); if (!c) return;
+  infoCtx = { key, url }; c.f.seen = true;
+  overlayPush(); $("#info").hidden = false; drawInfo();
+  if (!c.f.brief || c.f.brief.n !== c.flow.length) loadBrief(c);
+}
+async function loadBrief(c) {
+  if (!aiReady()) return;
+  try {
+    const r = await callFn("ask", { mode: "brief", issue: c.iss.title, target: c.target, flow: c.flow });
+    c.f.brief = { ...r, n: c.flow.length, at: new Date().toISOString() }; save();
+  } catch (e) { console.warn(e); c.f.brief = c.f.brief || { failed: true }; }
+  if (infoCtx && infoCtx.url === c.f.url) { $("#ask").hidden ? drawInfo() : drawAsk(); }
+}
+function drawInfo() {
+  const c = infoCtx && ctxOf(infoCtx.key, infoCtx.url); if (!c) return;
+  const { f, flow } = c, b = f.brief, kind = kindOf(f), outlet = outletOf(f.title);
+  const cnt = (k) => flow.filter((d) => d.kind === k).length;
+  const loading = !b || (b.n !== flow.length && !b.failed && !b.points);
+  const pts = b?.points?.length ? `<ul>${b.points.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>`
+    : loading ? `<div class="ld">AI가 읽는 중…</div>` : `<p>${esc(f.summary || "요약을 못 만들었어요")}</p>`;
+  const ctx = b?.context ? `<p>${esc(b.context)}</p>` : loading ? `<div class="ld">흐름을 엮는 중…</div>` : `<p>${esc(c.iss.summary || "")}</p>`;
+  const chips = (b?.chips || []).map((q) => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("");
+  $("#infoBody").innerHTML = `<div class="grab"></div>
+    <div class="imeta"><b>${KIND_KO[kind]}</b> · ${md(f.publishedAt)}${outlet ? ` · ${esc(outlet)}` : ""}${f.taste >= 70 ? `<span class="tq">취향 ${f.taste}%</span>` : ""}</div>
+    <div class="itt">${esc(cleanTitle(f.title))}</div>
+    <div class="ibox"><div class="k">이 글 요약</div>${pts}</div>
+    <div class="ibox"><div class="k">관련 내용 요약 · 이 흐름 ${flow.length}건</div>${ctx}
+      <div class="lk">근거: <b>내가 담은 ${cnt("mine")}</b> · 후속 ${cnt("follow")} · 관련 ${cnt("related")}</div></div>
+    ${memoHTML(f.memos)}
+    ${chips ? `<div class="qchips">${chips}</div>` : ""}
+    <form class="qin" id="infoForm"><input id="infoQ" placeholder="이 내용에 대해 물어보기" autocomplete="off" enterkeyhint="send"><button>↑</button></form>
+    <a class="iorig" href="${esc(f.url)}" target="_blank" rel="noopener">원문 열기 ›</a>`;
+  $("#infoForm").onsubmit = (e) => { e.preventDefault(); const q = $("#infoQ").value.trim(); if (q) openAsk(q); };
+}
+$("#info").addEventListener("click", (e) => {
+  if (e.target.id === "info") return overlayClose();
+  const q = e.target.closest("[data-q]"); if (q) openAsk(q.dataset.q);
+});
+
+function openAsk(q) {
+  $("#info").hidden = true; $("#ask").hidden = false; drawAsk();
+  if (q) sendQ(q);
+}
+function srcLabel(c, i) {
+  if (i === 0) return "이 글";
+  const d = c.flow[i - 1]; if (!d) return "";
+  return `${d.date} ${d.title.slice(0, 18)}${d.title.length > 18 ? "…" : ""}(${KIND_KO[d.kind]})`;
+}
+function drawAsk() {
+  const c = infoCtx && ctxOf(infoCtx.key, infoCtx.url); if (!c) return;
+  const { f } = c, qa = f.qa || [], last = qa[qa.length - 1];
+  const chips = (last?.chips?.length ? last.chips : (f.brief?.chips || []).filter((q) => !qa.some((x) => x.q === q)))
+    .map((q) => `<button data-q="${esc(q)}">${esc(q)}</button>`).join("");
+  $("#ask").innerHTML = `<div class="ask-top"><button class="bk" data-ask="back">‹</button><div>
+      <div class="imeta"><b>${KIND_KO[kindOf(f)]}</b>${outletOf(f.title) ? ` · ${esc(outletOf(f.title))}` : ""}</div>
+      <div class="tt">${esc(cleanTitle(f.title))}</div></div></div>
+    <div class="ask-log" id="askLog">${qa.map((x, n) => `<div class="bq">${esc(x.q)}</div>
+      <div class="ba">${x.a == null ? '<span class="ld">이 흐름의 글을 보고 있어요…</span>' : esc(x.a)}
+        ${x.src?.length ? `<div class="src2">근거: ${x.src.map(esc).join(" · ")}</div>` : ""}
+        ${x.a && !x.err ? (x.saved ? `<span class="sv done">✓ 메모로 남겼어요</span>` : `<button class="sv" data-memo="${n}">＋ 흐름에 메모로 남기기</button>`) : ""}</div>`).join("")}</div>
+    ${chips ? `<div class="qchips">${chips}</div>` : ""}
+    <form class="qin" id="askForm"><input id="askQ" placeholder="${qa.length ? "더 물어보기" : "이 내용에 대해 물어보기"}" autocomplete="off" enterkeyhint="send"><button>↑</button></form>`;
+  const log = $("#askLog"); log.scrollTop = log.scrollHeight;
+  $("#askForm").onsubmit = (e) => { e.preventDefault(); const q = $("#askQ").value.trim(); if (q) sendQ(q); };
+}
+$("#ask").addEventListener("click", (e) => {
+  const el = e.target.closest("[data-ask],[data-q],[data-memo]"); if (!el) return;
+  if (el.dataset.ask === "back") return overlayClose();
+  if (el.dataset.q) return sendQ(el.dataset.q);
+  if (el.dataset.memo != null) {
+    const c = ctxOf(infoCtx.key, infoCtx.url), x = c?.f.qa?.[+el.dataset.memo]; if (!x) return;
+    c.f.memos = [...(c.f.memos || []), { text: x.memo || x.q, q: x.q, at: new Date().toISOString() }];
+    x.saved = true; save(); drawAsk(); toast("흐름에 메모로 남겼어요");
+  }
+});
+let asking = false;
+async function sendQ(q) {
+  const c = infoCtx && ctxOf(infoCtx.key, infoCtx.url); if (!c || asking) return;
+  if (!aiReady() || !navigator.onLine) { toast("인터넷에 연결되면 물어볼 수 있어요"); return; }
+  const f = c.f; f.qa = f.qa || [];
+  const x = { q, a: null, at: new Date().toISOString() }; f.qa.push(x); asking = true; drawAsk();
+  try {
+    const r = await callFn("ask", { mode: "ask", issue: c.iss.title, target: c.target, flow: c.flow, question: q,
+      history: f.qa.filter((y) => y !== x && y.a && !y.err).map((y) => ({ q: y.q, a: y.a })) });
+    x.a = r.answer; x.memo = r.memo; x.chips = r.chips || [];
+    x.src = (r.sources || []).map((i) => srcLabel(c, i)).filter(Boolean);
+  } catch (e) { console.warn(e); x.a = "답을 못 받아왔어요. 잠시 뒤 다시 물어봐 주세요."; x.err = true; }
+  asking = false;
+  f.qa = f.qa.filter((y) => !y.err || y === x).slice(-20); save();
+  if (infoCtx && infoCtx.url === f.url && !$("#ask").hidden) drawAsk();
+}
 
 // ---------- 시작 ----------
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
