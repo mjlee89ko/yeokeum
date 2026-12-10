@@ -31,12 +31,12 @@ async function readPage(url: string) {
   try {
     const res = await fetch(url, {
       headers: { "User-Agent": "Mozilla/5.0 (compatible; YeokeumBot/0.1)" },
-      signal: AbortSignal.timeout(6000), redirect: "follow",
+      signal: AbortSignal.timeout(1800), redirect: "follow",
     });
     const html = (await res.text()).slice(0, 300_000);
     const desc = meta(html, "og:description") || meta(html, "description");
     const body = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").slice(0, 3500);
+      .replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").slice(0, 2500);
     return `${desc}\n${body}`.trim();
   } catch { return ""; }
 }
@@ -57,13 +57,14 @@ ${page ? `본문 일부: ${page}` : ""}
 ${list || "(없음)"}`;
 }
 
+let WEBENG = "", FORCEWEB = false;
 let EFFORT = "minimal";   // 생각 단계를 최소로: 답이 2배 빨라짐 (6s→2s, 2026-12-10 측정)
 async function llm(system: string, user: string, history: { role: string; content: string }[] = []) {
   const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: MODEL, response_format: { type: "json_object" }, max_tokens: 900,
+      model: MODEL, provider: { sort: "latency" }, response_format: { type: "json_object" }, max_tokens: 500,
       ...(EFFORT ? { reasoning: { effort: EFFORT } } : {}),
       messages: [{ role: "system", content: system }, { role: "user", content: user }, ...history],
     }),
@@ -101,10 +102,14 @@ const ASK = `너는 뉴스 스크랩 앱 '엮음'의 질문 도우미다. 한국
 
 Deno.serve(cors(async (req) => {
   if (req.method !== "POST") return new Response("POST only", { status: 405 });
+  const _b = await req.clone().json();
+  if (_b.ping) return Response.json({ ok: true });   // 예열(콜드 스타트 방지)용 WEBENG = _b.webEngine || Deno.env.get("WEB_ENGINE") || "";
+  if (_b.webOnly) FORCEWEB = true; else FORCEWEB = false;
   const { mode = "brief", target, flow = [], issue = "", question = "", history = []} = await req.json();
   if (!target?.title) return Response.json({ error: "target required" }, { status: 400 });
   // 원문은 처음 요약(brief) 때만 읽는다. 질문 땐 요약·핵심만 써서 바로 답 시작
-  const page = mode === "brief" && target.url ? await readPage(target.url) : "";
+  // 요약이 이미 있으면 원문 안 읽음(저장할 때 이미 읽었어요) → 1~2초 절약
+  const page = mode === "brief" && target.url && !(target.summary && target.summary.length > 40) ? await readPage(target.url) : "";
   const ctx = context(target, flow, issue, page);
 
   if (mode === "ask_stream") {
@@ -119,9 +124,9 @@ Deno.serve(cors(async (req) => {
       method: "POST",
       headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: MODEL, stream: true, max_tokens: 900, reasoning: { effort: EFFORT },
+        model: MODEL, provider: { sort: "latency" }, stream: true, max_tokens: 900, reasoning: { effort: EFFORT },
         // 웹 검색은 글에 답이 없을 때만 (결과 3개, 질문당 약 $0.01)
-        ...(web ? { plugins: [{ id: "web", max_results: 3 }] } : {}),
+        ...(web ? { plugins: [{ id: "web", max_results: 3, ...(WEBENG ? { engine: WEBENG } : {}) }] } : {}),
         messages: msgs(sys),
       }),
     });
@@ -137,6 +142,7 @@ Deno.serve(cors(async (req) => {
         }
       }
     }
+    if (FORCEWEB) { const rw = await open(ASK_WEB, true); return new Response(rw.body, { headers: { "Content-Type": "text/plain" } }); }
     const r1 = await open(ASK_STREAM);
     if (!r1.ok || !r1.body) return Response.json({ error: `openrouter ${r1.status}` }, { status: 502 });
     const enc = new TextEncoder();
