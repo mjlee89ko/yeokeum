@@ -11,7 +11,8 @@ type IssueReq = {
   query?: string | null; since: string; known: string[];
   mine?: string[];   // 내가 담은 것 제목 (맥락)
 };
-type Taste = { tags?: string[]; sources?: string[] };
+type Taste = { tags?: string[]; sources?: string[]; curious?: string[]; avoid?: string[] };
+const clip = (t: string, n: number) => (t.length > n ? t.slice(0, n) + "…" : t);
 type Article = { title: string; url: string; desc: string; publishedAt: string };
 
 const clean = (s: string) => s
@@ -114,12 +115,14 @@ async function checkIssue(i: IssueReq, taste: Taste) {
   const o = await llm(
     `사용자가 모으는 '흐름'과 이어지는 새 정보를 고른다.
 kind: "follow" = 같은 사건의 후속, "related" = 같은 사건은 아니지만 이 관심 흐름에 이어지는 새 소식.
-taste: 사용자 취향(자주 담는 태그·출처)과 얼마나 맞는지 0~100.
+taste: 사용자 취향(자주 담고 묻고 메모한 태그·출처, 요즘 궁금해한 질문)과 얼마나 맞는지 0~100. 덜 관심 있는 주제면 낮게. 궁금해한 질문에 답이 되는 글이면 높게.
 중복·광고·무관한 건 빼고, follow 최대 4개, related 최대 3개.
 JSON {"picks": [{"i": 번호, "kind": "follow|related", "summary": "새로 알게 된 점 한 줄", "reason": "왜 이어지는지 20자 이내", "taste": 0~100}]} 만 출력. 없으면 빈 배열.`,
     `흐름: ${i.title}\n${i.summary}\n내가 담은 것: ${(i.mine || []).slice(0, 5).join(" / ")}
 사용자 취향 태그: ${(taste.tags || []).join(", ") || "모름"}
 자주 담는 출처: ${(taste.sources || []).join(", ") || "모름"}
+요즘 궁금해한 질문: ${(taste.curious || []).map((q) => clip(String(q), 60)).join(" / ") || "없음"}
+덜 관심 있는 주제: ${(taste.avoid || []).join(", ") || "없음"}
 
 후보\n${list}`,
   );

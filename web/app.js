@@ -173,15 +173,27 @@ async function enrich() {
   } finally { busy = false; render(); }
 }
 
-// 취향: 내가 자주 담는 태그·출처 (많이 담은 순)
+// 취향: 담기만 보지 않고 행동에 무게를 줘서 쌓음
+//  담음 +1 · 다시 열어봄 +1 · 후속 요약 열어봄 +1 · 원문까지 봄 +1 · 질문 +2 · 메모 +3 · 지운 글 −2
+function sig() { return (db.signals ||= { neg: {}, asks: [] }); }
 function tasteProfile() {
   const tc = new Map(), sc = new Map();
+  const add = (m, k, w) => k && k !== "뉴스" && m.set(k, (m.get(k) || 0) + w);
   for (const it of db.items) {
-    (it.tags || []).filter((t) => t !== "뉴스").forEach((t) => tc.set(t, (tc.get(t) || 0) + 1));
-    if (it.source) sc.set(it.source, (sc.get(it.source) || 0) + 1);
+    const w = 1 + (it.openedAt ? 1 : 0);
+    (it.tags || []).forEach((t) => add(tc, t, w));
+    add(sc, it.source, w);
   }
-  const top = (m, n) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => k);
-  return { tags: top(tc, 12), sources: top(sc, 5) };
+  for (const iss of db.issues) {
+    const tags = [...new Set(db.items.filter((x) => x.issueKey === iss.key).flatMap((x) => (x.tags || []).slice(0, 3)))];
+    const w = iss.followUps.reduce((n, f) =>
+      n + (f.viewedAt ? 1 : 0) + (f.origAt ? 1 : 0) + 2 * (f.qa || []).filter((x) => !x.err).length + 3 * (f.memos || []).length, 0);
+    if (w) tags.forEach((t) => add(tc, t, w));
+  }
+  for (const [t, n] of Object.entries(sig().neg)) add(tc, t, -2 * n);
+  const top = (m, n) => [...m].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => k);
+  const avoid = Object.entries(sig().neg).filter(([t]) => !(tc.get(t) > 0)).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([t]) => t);
+  return { tags: top(tc, 12), sources: top(sc, 5), curious: sig().asks.slice(-5).map((a) => a.q), avoid };
 }
 const kindOf = (f) => f.kind || "follow";
 
@@ -346,6 +358,8 @@ function openItem(id) {
 }
 function delItem(id) {
   if (!confirm("삭제할까요?")) return;
+  const it = db.items.find((i) => i.id === id);
+  (it?.tags || []).filter((t) => t !== "뉴스").slice(0, 3).forEach((t) => (sig().neg[t] = (sig().neg[t] || 0) + 1));
   db.items = db.items.filter((i) => i.id !== id); save(); render();
 }
 
@@ -724,7 +738,7 @@ addEventListener("popstate", () => { if (!$("#info").hidden || !$("#ask").hidden
 
 function openInfo(key, url) {
   const c = ctxOf(key, url); if (!c) return;
-  infoCtx = { key, url }; c.f.seen = true;
+  infoCtx = { key, url }; c.f.seen = true; c.f.viewedAt ||= new Date().toISOString(); save();
   overlayPush(); $("#info").hidden = false; drawInfo();
   if (!c.f.brief?.points || c.f.brief.n !== c.flow.length) loadBrief(c);
 }
@@ -767,11 +781,12 @@ function drawInfo() {
     ${memoHTML(f.memos)}
     ${chips ? `<div class="qchips">${chips}</div>` : ""}
     <form class="qin" id="infoForm"><input id="infoQ" placeholder="이 내용에 대해 물어보기" autocomplete="off" enterkeyhint="send"><button>↑</button></form>
-    <a class="iorig" href="${esc(f.url)}" target="_blank" rel="noopener">원문 열기 ›</a>`;
+    <a class="iorig" data-orig="1" href="${esc(f.url)}" target="_blank" rel="noopener">원문 열기 ›</a>`;
   $("#infoForm").onsubmit = (e) => { e.preventDefault(); const q = $("#infoQ").value.trim(); if (q) openAsk(q); };
 }
 $("#info").addEventListener("click", (e) => {
   if (e.target.id === "info") return overlayClose();
+  if (e.target.closest("[data-orig]") && infoCtx) { const c = ctxOf(infoCtx.key, infoCtx.url); if (c) { c.f.origAt ||= new Date().toISOString(); save(); } }
   const q = e.target.closest("[data-q]"); if (q) openAsk(q.dataset.q);
 });
 
@@ -824,6 +839,7 @@ async function sendQ(q) {
   if (!aiReady() || !navigator.onLine) { toast("인터넷에 연결되면 물어볼 수 있어요"); return; }
   const f = c.f; f.qa = f.qa || [];
   const x = { q, a: null, at: new Date().toISOString() }; f.qa.push(x); asking = true; drawAsk();
+  sig().asks = [...sig().asks, { q, at: x.at }].slice(-20);
   try {
     const r = await fetch(`${CFG.SUPABASE_URL}/functions/v1/ask`, {
       method: "POST",
