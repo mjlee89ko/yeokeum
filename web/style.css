@@ -35,6 +35,10 @@ a{color:inherit;text-decoration:none}
 .tl .ev{position:relative;padding:0 0 22px 18px}
 .tl .dot{position:absolute;left:-8px;top:4px;width:14px;height:14px;border-radius:7px;background:var(--ink);border:3px solid var(--bg)}
 .tl .ev.fu .dot{background:var(--accent)}
+.tl .ev.rel .dot{background:var(--bg);border:3px solid var(--accent);width:14px;height:14px}
+.tl .ev.rel a{display:block;border:1.5px dashed var(--accent);border-radius:12px;padding:8px 10px;margin-top:-6px}
+.tl .why{font-size:12.5px;color:var(--accent);margin-top:4px}
+.tq{display:inline-block;background:#FFF1EA;color:var(--accent);font-size:10.5px;font-weight:700;border-radius:6px;padding:1px 5px;margin-left:6px}
 .new{color:var(--accent);font-weight:800;font-size:11px;margin-left:6px}
 
 /* 매거진 */
@@ -84,3 +88,4 @@ a{color:inherit;text-decoration:none}
 .src.ig{background:#FCE4EF;color:#C2185B}.src.yt{background:#FFE5E5;color:#D32F2F}.src.x{background:#EAEAEA;color:#111}
 .src.nv{background:#E3F6E8;color:#1B8A3A}.src.nw{background:#E6F0FF;color:#1E5BB8}.src.fb{background:#E7EEFC;color:#1A4FB5}
 .src.band{background:#E4F7EC;color:#0E9F55}.src.ks{background:#FFF4D6;color:#8A6A00}
+.tl .ev:not(.fu) .why{color:#8a857c}

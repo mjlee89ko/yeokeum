@@ -9,7 +9,9 @@ const MODEL = Deno.env.get("FOLLOWUP_MODEL") ?? "google/gemini-3.7-flash";
 type IssueReq = {
   key: string; title: string; summary: string;
   query?: string | null; since: string; known: string[];
+  mine?: string[];   // 내가 담은 것 제목 (맥락)
 };
+type Taste = { tags?: string[]; sources?: string[] };
 type Article = { title: string; url: string; desc: string; publishedAt: string };
 
 const clean = (s: string) => s
@@ -34,12 +36,14 @@ async function llm(system: string, user: string): Promise<any> {
   try { return JSON.parse(c); } catch { return {}; }
 }
 
-async function makeQuery(i: IssueReq): Promise<string> {
+// 매번 새로: 같은 사건용 1~2개 + 관심사로 넓힌 1개
+async function makeQueries(i: IssueReq): Promise<{ follow: string[]; related: string }> {
   const o = await llm(
-    `뉴스 검색어를 만든다. JSON {"query": "핵심 고유명사 2~4개를 공백으로"} 만 출력.`,
-    `사건: ${i.title}\n${i.summary}`,
+    `뉴스 검색어를 만든다. JSON {"follow": ["같은 사건 후속을 찾을 검색어(핵심 고유명사 2~4개)", "다른 표현 1개"], "related": "이 흐름에서 한 걸음 넓힌 관심사 검색어(2~3단어)"} 만 출력.`,
+    `흐름: ${i.title}\n${i.summary}\n내가 담은 것: ${(i.mine || []).slice(0, 5).join(" / ")}`,
   );
-  return String(o.query || i.title).slice(0, 60);
+  const follow = (Array.isArray(o.follow) ? o.follow : [i.title]).map((s: any) => String(s).slice(0, 60)).filter(Boolean).slice(0, 2);
+  return { follow: follow.length ? follow : [i.title], related: String(o.related || "").slice(0, 40) };
 }
 
 async function searchNaver(q: string): Promise<Article[]> {
@@ -59,7 +63,7 @@ async function searchNaver(q: string): Promise<Article[]> {
 
 // 네이버 키가 없으면 Google 뉴스 RSS(무료, 키 없음, 개인용)로 찾는다
 async function searchGoogleNews(q: string): Promise<Article[]> {
-  const u = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=ko&gl=KR&ceid=KR:ko`;
+  const u = `https://news.google.com/rss/search?q=${encodeURIComponent(q + " when:14d")}&hl=ko&gl=KR&ceid=KR:ko`;
   try {
     const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
     if (!r.ok) return [];
@@ -81,31 +85,58 @@ async function searchGoogleNews(q: string): Promise<Article[]> {
 
 const searchNews = (q: string) => (NAVER_ID && NAVER_SECRET) ? searchNaver(q) : searchGoogleNews(q);
 
-async function checkIssue(i: IssueReq) {
-  const query = i.query || await makeQuery(i);
-  const since = new Date(i.since).getTime();
-  const known = new Set(i.known);
-  const fresh = (await searchNews(query))
-    .filter((a) => new Date(a.publishedAt).getTime() > since && !known.has(a.url))
-    .slice(0, 10);
-  if (!fresh.length) return { key: i.key, query, articles: [] };
+const norm = (t: string) => t.replace(/\s*-\s*[^-]+$/, "").replace(/[^가-힣a-zA-Z0-9]/g, "").slice(0, 18);
 
-  const list = fresh.map((a, n) => `${n}. ${a.title} — ${a.desc}`).join("\n");
+async function checkIssue(i: IssueReq, taste: Taste) {
+  const q = await makeQueries(i);
+  const since = new Date(i.since).getTime();
+  const weekAgo = Date.now() - 7 * 86400000;
+  const known = new Set(i.known);
+  const [f1, f2, rel] = await Promise.all([
+    searchNews(q.follow[0]), q.follow[1] ? searchNews(q.follow[1]) : Promise.resolve([]),
+    q.related ? searchNews(q.related) : Promise.resolve([]),
+  ]);
+  // 대중성: 비슷한 제목이 몇 번 나왔는지(여러 언론이 다룸)
+  const all = [...f1, ...f2, ...rel];
+  const count = new Map<string, number>();
+  for (const a of all) count.set(norm(a.title), (count.get(norm(a.title)) || 0) + 1);
+  const seen = new Set<string>();
+  const cands: (Article & { outlets: number })[] = [];
+  for (const a of all) {
+    const k = norm(a.title), t = new Date(a.publishedAt).getTime();
+    if (seen.has(k) || known.has(a.url) || t < Math.min(since, weekAgo)) continue;
+    seen.add(k); cands.push({ ...a, outlets: count.get(k) || 1 });
+    if (cands.length >= 18) break;
+  }
+  if (!cands.length) return { key: i.key, query: q.follow[0], articles: [] };
+
+  const list = cands.map((a, n) => `${n}. ${a.title} — ${a.desc}`).join("\n");
   const o = await llm(
-    `사건과 같은 사건의 후속 보도만 고른다. 같은 내용의 중복 기사는 하나만.
-JSON {"picks": [{"i": 번호, "summary": "새로 알게 된 점 한 줄"}]} 만 출력. 없으면 빈 배열.`,
-    `사건: ${i.title}\n${i.summary}\n\n후보 기사\n${list}`,
+    `사용자가 모으는 '흐름'과 이어지는 새 정보를 고른다.
+kind: "follow" = 같은 사건의 후속, "related" = 같은 사건은 아니지만 이 관심 흐름에 이어지는 새 소식.
+taste: 사용자 취향(자주 담는 태그·출처)과 얼마나 맞는지 0~100.
+중복·광고·무관한 건 빼고, follow 최대 4개, related 최대 3개.
+JSON {"picks": [{"i": 번호, "kind": "follow|related", "summary": "새로 알게 된 점 한 줄", "reason": "왜 이어지는지 20자 이내", "taste": 0~100}]} 만 출력. 없으면 빈 배열.`,
+    `흐름: ${i.title}\n${i.summary}\n내가 담은 것: ${(i.mine || []).slice(0, 5).join(" / ")}
+사용자 취향 태그: ${(taste.tags || []).join(", ") || "모름"}
+자주 담는 출처: ${(taste.sources || []).join(", ") || "모름"}
+
+후보\n${list}`,
   );
   const picks = Array.isArray(o.picks) ? o.picks : [];
   const articles = picks
-    .filter((p: any) => fresh[p.i])
+    .filter((p: any) => cands[p.i] && (p.kind === "related" || new Date(cands[p.i].publishedAt).getTime() > since))
     .map((p: any) => ({
-      title: fresh[p.i].title,
-      url: fresh[p.i].url,
-      publishedAt: fresh[p.i].publishedAt,
-      summary: p.summary || fresh[p.i].desc,
-    }));
-  return { key: i.key, query, articles };
+      title: cands[p.i].title, url: cands[p.i].url, publishedAt: cands[p.i].publishedAt,
+      summary: p.summary || cands[p.i].desc,
+      kind: p.kind === "related" ? "related" : "follow",
+      reason: String(p.reason || "").slice(0, 30),
+      taste: Math.max(0, Math.min(100, Number(p.taste) || 0)),
+      outlets: cands[p.i].outlets,
+    }))
+    // 우선순위: 취향 유사도 먼저, 대중성(여러 언론)은 동점일 때만
+    .sort((a: any, b: any) => b.taste - a.taste || b.outlets - a.outlets);
+  return { key: i.key, query: q.follow[0], articles };
 }
 
 
@@ -132,10 +163,10 @@ const cors = (h: (req: Request) => Promise<Response>) => async (req: Request) =>
 
 Deno.serve(cors(async (req) => {
   if (req.method !== "POST") return new Response("POST only", { status: 405 });
-  const { issues = [] } = await req.json() as { issues: IssueReq[] };
+  const { issues = [], taste = {} } = await req.json() as { issues: IssueReq[]; taste?: Taste };
   const results = await Promise.all(
     issues.slice(0, 10).map((i) =>
-      checkIssue(i).catch(() => ({ key: i.key, query: i.query ?? null, articles: [] }))
+      checkIssue(i, taste).catch(() => ({ key: i.key, query: i.query ?? null, articles: [] }))
     ),
   );
   return Response.json({ results });

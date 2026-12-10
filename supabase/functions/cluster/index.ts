@@ -3,10 +3,11 @@
 const OPENROUTER_KEY = (Deno.env.get("OPENROUTER_API_KEY") ?? "").trim();
 const MODEL = Deno.env.get("CLUSTER_MODEL") ?? "google/gemini-3.7-flash";
 
-const SYSTEM = `너는 뉴스 스크랩을 사건별로 묶는 편집자다. 한국어 JSON만 출력한다.
-{"match": "기존 사건 key 또는 null", "newTitle": "새 사건일 때 20자 이내 사건명, 아니면 null", "issueSummary": "이 기사까지 반영한 사건 한 줄 요약"}
-같은 사건이거나 그 사건의 후속 보도면 match에 그 key를 넣는다.
-주제만 비슷하고 다른 사건이면 null이다. 애매하면 null.`;
+const SYSTEM = `너는 사용자의 스크랩(뉴스·SNS 게시물·블로그·카페 글)을 '이야기 흐름'별로 묶는 편집자다. 한국어 JSON만 출력한다.
+{"match": "기존 흐름 key 또는 null", "newTitle": "새 흐름일 때 20자 이내 이름, 아니면 null", "issueSummary": "이 스크랩까지 반영한 흐름 한 줄 요약", "reason": "왜 이 흐름에 이어지는지 25자 이내"}
+- 같은 사건, 그 후속, 또는 같은 구체적 관심 흐름(예: '제주 겨울 여행 준비', '아이폰 18 루머')이면 match에 key.
+- 출처(인스타·틱톡·X·카페·뉴스)는 상관없다. 내용으로만 판단한다.
+- '경제'처럼 너무 넓은 주제만 같으면 null. 애매하면 null.`;
 
 type Issue = { key: string; title: string; summary: string };
 
@@ -43,7 +44,7 @@ Deno.serve(cors(async (req) => {
   const list = issues.length
     ? issues.map((i) => `- key=${i.key} | ${i.title} | ${i.summary}`).join("\n")
     : "(없음)";
-  const user = `새 기사
+  const user = `새 스크랩
 제목: ${item.title}
 요약: ${item.summary}
 태그: ${item.tags.join(", ")}
@@ -79,5 +80,6 @@ ${list}`;
     match: valid ? out.match : null,
     newTitle: valid ? null : (out.newTitle || item.title.slice(0, 20)),
     issueSummary: out.issueSummary || item.summary,
+    reason: String((out as any).reason || "").slice(0, 40),
   });
 }));

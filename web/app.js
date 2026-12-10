@@ -146,8 +146,8 @@ async function enrich() {
         save(); render();
       } catch (e) { console.warn(e); break; }
     }
-    // 2) 사건 묶기 (뉴스 태그만)
-    for (const it of db.items.filter((i) => !i.clustered && i.summary != null && i.tags.includes("뉴스")).slice(0, 8)) {
+    // 2) 이야기 흐름 묶기 (출처 상관없이 전부)
+    for (const it of db.items.filter((i) => !i.clustered && i.summary != null).slice(0, 12)) {
       try {
         const r = await callFn("cluster", {
           item: { title: it.title, summary: it.summary, tags: it.tags },
@@ -161,7 +161,8 @@ async function enrich() {
         }
         iss.summary = r.issueSummary || it.summary;
         iss.updatedAt = new Date().toISOString();
-        it.issueKey = iss.key; it.clustered = true;
+        iss.topic = iss.topic || it.tags[0] || "";
+        it.issueKey = iss.key; it.clustered = true; it.linkReason = r.match ? (r.reason || "") : "";
         save(); render();
       } catch (e) { console.warn(e); break; }
     }
@@ -171,6 +172,18 @@ async function enrich() {
     await buildWeekly();
   } finally { busy = false; render(); }
 }
+
+// 취향: 내가 자주 담는 태그·출처 (많이 담은 순)
+function tasteProfile() {
+  const tc = new Map(), sc = new Map();
+  for (const it of db.items) {
+    (it.tags || []).filter((t) => t !== "뉴스").forEach((t) => tc.set(t, (tc.get(t) || 0) + 1));
+    if (it.source) sc.set(it.source, (sc.get(it.source) || 0) + 1);
+  }
+  const top = (m, n) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => k);
+  return { tags: top(tc, 12), sources: top(sc, 5) };
+}
+const kindOf = (f) => f.kind || "follow";
 
 async function track(force = false) {
   const now = Date.now();
@@ -183,10 +196,12 @@ async function track(force = false) {
   if (!targets.length) return;
   try {
     const { results = [] } = await callFn("followups", {
+      taste: tasteProfile(),
       issues: targets.map((i) => {
         const mine = db.items.filter((x) => x.issueKey === i.key);
         const since = i.lastCheckedAt || mine.map((x) => x.createdAt).sort()[0] || i.createdAt;
         return { key: i.key, title: i.title, summary: i.summary, query: i.query, since,
+          mine: mine.map((x) => x.title).slice(0, 5),
           known: [...mine.map((x) => x.url), ...i.followUps.map((f) => f.url)] };
       }),
     });
@@ -201,7 +216,7 @@ async function track(force = false) {
       }
     }
     save();
-    if (added) notify("새 후속 소식", `담아둔 사건에 새 소식 ${added}건이 있어요`, "./?tab=issues");
+    if (added) notify("새로 이어진 소식", `담아둔 흐름에 새 정보 ${added}건이 이어졌어요`, "./?tab=issues");
   } catch (e) { console.warn(e); }
 }
 
@@ -538,34 +553,35 @@ function viewIssues() {
   if (openIssue) return viewTimeline(openIssue);
   const list = [...db.issues].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   return `<div class="top"><div class="big">타임라인</div><button class="icon-btn" data-act="track" title="새 소식 확인">↻</button></div>
-    <div class="sub">뉴스로 담은 것들을 사건별로 엮었어요</div>
+    <div class="sub">담은 것들을 이야기 흐름별로 엮었어요</div>
     ${list.length ? list.map((i) => {
       const n = unseen(i), mine = db.items.filter((x) => x.issueKey === i.key).length;
       return `<div class="card" data-issue="${i.key}"><div class="row"><div class="h">${esc(i.title)}</div>
         ${n ? `<span class="nbadge">${n}</span>` : ""}</div>
         <div class="s">${esc(i.summary)}</div>
-        <div class="c">내가 담은 ${mine} · 후속 ${i.followUps.length} · ${ago(i.updatedAt || i.createdAt)}</div></div>`;
-    }).join("") : `<div class="empty"><img src="icons/mascot.png" alt=""><div>뉴스를 담으면 사건별 타임라인이 생겨요</div></div>`}`;
+        <div class="c">${i.topic ? `#${esc(i.topic)} · ` : ""}내가 담은 ${mine} · 후속 ${i.followUps.filter((f) => kindOf(f) === "follow").length} · 관련 ${i.followUps.filter((f) => kindOf(f) === "related").length} · ${ago(i.updatedAt || i.createdAt)}</div></div>`;
+    }).join("") : `<div class="empty"><img src="icons/mascot.png" alt=""><div>담은 게 쌓이면 이야기 흐름별 타임라인이 생겨요</div></div>`}`;
 }
 
 function viewTimeline(key) {
   const iss = db.issues.find((i) => i.key === key);
   if (!iss) { openIssue = null; return viewIssues(); }
   const evs = [
-    ...db.items.filter((x) => x.issueKey === key).map((x) => ({ t: x.createdAt, title: x.title, s: x.summary, url: x.url, id: x.id, mine: true })),
-    ...iss.followUps.map((f) => ({ t: f.publishedAt, title: f.title, s: f.summary, url: f.url, mine: false, isNew: !f.seen })),
+    ...db.items.filter((x) => x.issueKey === key).map((x) => ({ t: x.createdAt, title: x.title, s: x.summary, url: x.url, id: x.id, mine: true, why: x.linkReason, src: x.source })),
+    ...iss.followUps.map((f) => ({ t: f.publishedAt, title: f.title, s: f.summary, url: f.url, mine: false, isNew: !f.seen, kind: kindOf(f), why: f.reason, taste: f.taste })),
   ].sort((a, b) => b.t.localeCompare(a.t));
   // 열어본 순간 읽음 처리 (다음 렌더부터 NEW 사라짐)
   setTimeout(() => { iss.followUps.forEach((f) => (f.seen = true)); save(); updateBadge(); }, 0);
   return `<button class="back" data-act="back">‹ 타임라인</button>
     <div class="top" style="padding-top:6px"><div class="big" style="font-size:24px">${esc(iss.title)}</div></div>
     <div class="sub">${esc(iss.summary)}</div>
-    <div class="sub">● 내가 담은 것 &nbsp; <span style="color:var(--accent)">●</span> 후속 보도</div>
-    <div class="tl">${evs.map((e) => `<div class="ev ${e.mine ? "" : "fu"}"><span class="dot"></span>
+    <div class="sub">● 내가 담은 것 &nbsp; <span style="color:var(--accent)">●</span> 후속 &nbsp; <span style="color:var(--accent)">○</span> 관련 새 정보</div>
+    <div class="tl">${evs.map((e) => `<div class="ev ${e.mine ? "" : e.kind === "related" ? "fu rel" : "fu"}"><span class="dot"></span>
       <a href="${esc(e.url)}" target="_blank" rel="noopener" ${e.id ? `data-opened="${e.id}"` : ""}>
-      <div class="c">${ago(e.t)}${e.isNew ? '<span class="new">NEW</span>' : ""}</div>
+      <div class="c">${ago(e.t)} · ${e.mine ? `내가 담음${e.src ? ` · ${esc(e.src)}` : ""}` : e.kind === "related" ? "관련" : "후속"}${e.isNew ? '<span class="new">NEW</span>' : ""}${e.taste >= 70 ? `<span class="tq">취향 ${e.taste}%</span>` : ""}</div>
       <div class="h" style="font-size:15px">${esc(e.title)}</div>
-      ${e.s ? `<div class="s">${esc(e.s)}</div>` : ""}</a></div>`).join("")}</div>`;
+      ${e.s ? `<div class="s">${esc(e.s)}</div>` : ""}
+      ${e.why ? `<div class="why">↳ ${esc(e.why)}</div>` : ""}</a></div>`).join("")}</div>`;
 }
 
 function viewMagazine() {
