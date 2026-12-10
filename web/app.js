@@ -230,7 +230,7 @@ async function track(force = false, only = null) {
       iss.query = r.query || iss.query; iss.lastCheckedAt = new Date().toISOString();
       for (const a of r.articles || []) {
         if (iss.followUps.some((f) => f.url === a.url)) continue;
-        iss.followUps.push({ ...a, seen: false }); added++;
+        iss.followUps.push({ ...a, seen: false, addedAt: new Date().toISOString() }); added++;
         iss.updatedAt = new Date().toISOString();
       }
     }
@@ -281,6 +281,62 @@ async function askNotify() {
   const p = await Notification.requestPermission();
   toast(p === "granted" ? "알림을 켰어요" : "알림이 꺼져 있어요");
   render();
+}
+
+// ---------- 밤 10시 '오늘 엮음' 알림 (Web Push: 앱을 안 열어도 옴) ----------
+// 서버가 동기화된 저장함을 보고 요약해서 보내요 → 자동 동기화가 켜져 있어야 해요
+const PUSH = () => localStorage.getItem("yeokeum.push") === "on";
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && !!CFG.VAPID_PUBLIC;
+function b64key(s) {
+  const b = atob((s + "===".slice((s.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+}
+async function enablePush() {
+  if (!pushSupported()) { toast("이 브라우저는 알림을 지원하지 않아요"); return; }
+  if (SYNC() !== "on") { localStorage.setItem("yeokeum.pushPending", "1"); showSyncAsk(); toast("알림은 자동 동기화가 켜져 있어야 와요"); return; }
+  const p = await Notification.requestPermission();
+  if (p !== "granted") { toast("폰 설정에서 엮음 알림을 허용해 주세요"); return; }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) ||
+      (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64key(CFG.VAPID_PUBLIC) }));
+    await pushSync();   // 서버가 최신 저장함을 보도록
+    await callFn("push", { action: "subscribe", code: syncCode(), sub: sub.toJSON(), hour: 22 });
+    localStorage.setItem("yeokeum.push", "on"); localStorage.removeItem("yeokeum.pushPending");
+    await callFn("push", { action: "test", code: syncCode() });   // 지금 미리보기 한 번
+    toast("켰어요. 매일 밤 10시에 와요"); render(); if (!$("#backup").hidden) openBackup();
+  } catch (e) { console.warn(e); toast("알림을 켜지 못했어요. 잠시 뒤 다시 해 주세요"); }
+}
+async function disablePush() {
+  try {
+    const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
+    if (sub) { await callFn("push", { action: "unsubscribe", endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); }
+  } catch (e) { console.warn(e); }
+  localStorage.setItem("yeokeum.push", "off"); toast("밤 알림을 껐어요"); render(); if (!$("#backup").hidden) openBackup();
+}
+function pushBanner() {
+  if (PUSH() || localStorage.getItem("yeokeum.push") === "off" || !pushSupported() || !db.items.length) return "";
+  return `<div class="banner"><div><b>밤 10시에 '오늘 엮음' 받기</b><br>오늘 담은 것과 새 소식을 한 줄로 알려드려요.</div>
+    <button data-act="pushon">켜기</button></div>`;
+}
+
+// ---------- 오늘 (밤 알림을 누르면 열리는 화면) ----------
+function kstToday() { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }
+function viewToday() {
+  const since = kstToday(), isToday = (t) => t && new Date(t).getTime() >= since;
+  const items = db.items.filter((i) => isToday(i.createdAt));
+  const fresh = db.issues.map((iss) => ({ iss, fs: iss.followUps.filter((f) => f.addedAt ? isToday(f.addedAt) : !f.seen) })).filter((x) => x.fs.length);
+  const again = db.items.filter((i) => !i.openedAt && !isToday(i.createdAt)).slice(0, 3);
+  const d = new Date();
+  const sec = (title, body) => `<div class="tsec"><div class="tsh">${title}</div>${body}</div>`;
+  return `<button class="back" data-act="home">‹ 저장함</button>
+    <div class="top" style="padding-top:6px"><div class="big">오늘 엮음</div></div>
+    <div class="sub">${d.getMonth() + 1}월 ${d.getDate()}일 · 담은 것 ${items.length} · 새 소식 ${fresh.reduce((n, x) => n + x.fs.length, 0)}</div>
+    ${sec("오늘 담은 것", items.length ? items.map(itemCard).join("") : `<div class="tempty">오늘은 아직 담은 게 없어요</div>`)}
+    ${sec("새로 이어진 소식", fresh.length ? fresh.map(({ iss, fs }) => `<div class="card" data-issue="${esc(iss.key)}">
+        <div class="c">${esc(iss.title)} · ${fs.length}건</div>
+        ${fs.slice(0, 3).map((f) => `<div class="h" style="font-size:15px;margin-top:4px">${esc(cleanTitle(f.title))}</div>`).join("")}</div>`).join("") : `<div class="tempty">새 소식은 아직 없어요</div>`)}
+    ${again.length ? sec("다시 볼 글", again.map(itemCard).join("")) : ""}`;
 }
 
 // ---------- 음성 브리핑 ----------
@@ -448,7 +504,7 @@ function viewLibrary() {
       <button class="ghost-btn" data-act="backup">백업</button>
       <button class="icon-btn" data-act="add">+</button></div></div>
     <input class="search" id="q" placeholder="제목·태그·요약 검색" value="${esc(query)}">
-    ${installBanner()}${syncBanner()}${filterBar()}
+    ${installBanner()}${syncBanner()}${pushBanner()}${filterBar()}
     ${list.length ? list.map(itemCard).join("") : `<div class="empty"><img src="icons/mascot.png" alt="">
       <div>${q || pick ? "찾는 게 없어요" : "아직 담은 게 없어요.<br>SNS나 뉴스에서 공유 → 엮음을 눌러보세요."}</div></div>`}`;
 }
@@ -460,6 +516,8 @@ function openBackup() {
   $("#bkSyncInfo").textContent = on ? `자동 동기화 켜짐 · ${d === null ? "곧 저장해요" : d === 0 ? "오늘 저장됨" : `${d}일 전 저장`}` : "자동 동기화 꺼짐 · 파일로 직접 챙겨주세요";
   $("#bkSync").textContent = on ? "자동 동기화 끄기" : "자동 동기화 켜기";
   $("#bkShowCode").hidden = !on;
+  $("#bkPush").hidden = !pushSupported();
+  $("#bkPush").textContent = PUSH() ? "밤 10시 알림 끄기" : "밤 10시 알림 켜기";
   $("#backup").hidden = false;
 }
 async function exportBackup() {
@@ -497,6 +555,7 @@ async function importBackup(file) {
 $("#bkExport").onclick = exportBackup;
 $("#bkImport").onclick = () => $("#bkFile").click();
 $("#bkFile").onchange = (e) => { const f = e.target.files[0]; if (f) importBackup(f); e.target.value = ""; };
+$("#bkPush").onclick = () => (PUSH() ? disablePush() : enablePush());
 $("#bkClose").onclick = () => ($("#backup").hidden = true);
 
 // ---------- 동기화 (최초 1회 동의 → 자동 / 거절 → 수동 안내 + 7일 백업 알림) ----------
@@ -533,6 +592,7 @@ async function turnOnSync(code) {
   $("#syncAsk").hidden = true;
   showCode();
   pushSync();
+  if (localStorage.getItem("yeokeum.pushPending")) enablePush();   // 알림 켜려다 동기화부터 켠 경우 이어서
 }
 function showCode() {
   $("#scCode").textContent = syncCode();
@@ -680,7 +740,7 @@ function render() {
   document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
   updateBadge();
   const v = $("#view");
-  v.innerHTML = tab === "library" ? viewLibrary() : tab === "issues" ? viewIssues() : viewMagazine();
+  v.innerHTML = tab === "today" ? viewToday() : tab === "library" ? viewLibrary() : tab === "issues" ? viewIssues() : viewMagazine();
   const q = $("#q");
   if (q) q.oninput = (e) => {
     query = e.target.value; const pos = e.target.selectionStart; render();
@@ -701,6 +761,8 @@ $("#view").addEventListener("click", async (e) => {
   const act = el.dataset.act;
   if (act === "add") openSheet();
   if (act === "backup") openBackup();
+  if (act === "pushon") enablePush();
+  if (act === "home") { tab = "library"; history.replaceState(null, "", "./"); render(); }
   if (act === "back") { openIssue = null; render(); }
   if (act === "tlview") { tlView = el.dataset.v; localStorage.setItem("yeokeum.tlview", tlView); render(); }
   if (act === "branch") { const k = el.dataset.k; openBranches.has(k) ? openBranches.delete(k) : openBranches.add(k); render(); }
@@ -892,7 +954,7 @@ async function sendQ(q) {
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
 {
   const t = new URLSearchParams(location.search).get("tab");
-  if (["library", "issues", "magazine"].includes(t)) tab = t;
+  if (["library", "issues", "magazine", "today"].includes(t)) tab = t;
 }
 handleShareParams();
 render();

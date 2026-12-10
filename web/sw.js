@@ -1,5 +1,5 @@
 // 엮음 서비스 워커: 앱 껍데기 캐시 + 알림 클릭 처리
-const CACHE = "yeokeum-v15";
+const CACHE = "yeokeum-v16";
 // 하위 경로(GitHub Pages /yeokeum/)에서도 동작하도록 상대 경로
 const SHELL = [
   "./", "index.html", "style.css", "app.js", "config.js", "manifest.webmanifest",
@@ -46,4 +46,14 @@ self.addEventListener("notificationclick", (e) => {
       return self.clients.openWindow(target);
     })
   );
+});
+
+// 서버(Web Push)에서 온 알림: 밤 10시 '오늘 엮음'
+self.addEventListener("push", (e) => {
+  let m = {};
+  try { m = e.data ? e.data.json() : {}; } catch { m = { body: e.data?.text() }; }
+  e.waitUntil(self.registration.showNotification(m.title || "오늘 엮음", {
+    body: m.body || "", icon: "icons/icon-192.png", badge: "icons/icon-192.png",
+    tag: "yeokeum-today", data: { url: m.url || "./?tab=today" },
+  }));
 });
