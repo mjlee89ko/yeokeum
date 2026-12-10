@@ -175,7 +175,10 @@ async function enrich() {
 
 // 취향: 담기만 보지 않고 행동에 무게를 줘서 쌓음
 //  담음 +1 · 다시 열어봄 +1 · 후속 요약 열어봄 +1 · 원문까지 봄 +1 · 질문 +2 · 메모 +3 · 지운 글 −2
-function sig() { return (db.signals ||= { neg: {}, asks: [] }); }
+//  즉시 따라가기 +2 · 그만 따라가기 −2 (그 흐름의 내 글 태그에)
+function sig() { const g = (db.signals ||= { neg: {}, asks: [] }); g.pos ||= {}; return g; }
+const issueTags = (iss) => [...new Set(db.items.filter((x) => x.issueKey === iss.key).flatMap((x) => (x.tags || []).slice(0, 3)))].filter((t) => t !== "뉴스");
+const bump = (bag, tags, n = 1) => tags.forEach((t) => (sig()[bag][t] = (sig()[bag][t] || 0) + n));
 function tasteProfile() {
   const tc = new Map(), sc = new Map();
   const add = (m, k, w) => k && k !== "뉴스" && m.set(k, (m.get(k) || 0) + w);
@@ -191,17 +194,21 @@ function tasteProfile() {
     if (w) tags.forEach((t) => add(tc, t, w));
   }
   for (const [t, n] of Object.entries(sig().neg)) add(tc, t, -2 * n);
+  for (const [t, n] of Object.entries(sig().pos)) add(tc, t, 2 * n);
   const top = (m, n) => [...m].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => k);
   const avoid = Object.entries(sig().neg).filter(([t]) => !(tc.get(t) > 0)).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([t]) => t);
   return { tags: top(tc, 12), sources: top(sc, 5), curious: sig().asks.slice(-5).map((a) => a.q), avoid };
 }
 const kindOf = (f) => f.kind || "follow";
 
-async function track(force = false) {
+// only: 그 흐름 하나만 지금 바로 확인 (즉시 따라가기)
+async function track(force = false, only = null) {
   const now = Date.now();
   const targets = db.issues.filter((i) => {
+    if (only) return i.key === only;
+    if (i.stopped) return false;                     // 그만 따라가기 한 흐름
     const lastActivity = new Date(i.updatedAt || i.createdAt).getTime();
-    const fresh = now - lastActivity < 30 * DAY;
+    const fresh = now - lastActivity < 15 * DAY;     // 15일 조용하면 멈춤 (30→15, 2026-12-10)
     const due = force || !i.lastCheckedAt || now - new Date(i.lastCheckedAt).getTime() > 6 * 3600000;
     return fresh && due;
   }).slice(0, 10);
@@ -565,12 +572,12 @@ function unseen(i) { return i.followUps.filter((f) => !f.seen).length; }
 
 function viewIssues() {
   if (openIssue) return viewTimeline(openIssue);
-  const list = [...db.issues].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  const list = [...db.issues].sort((a, b) => (!!a.stopped - !!b.stopped) || (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   return `<div class="top"><div class="big">타임라인</div><button class="icon-btn" data-act="track" title="새 소식 확인">↻</button></div>
     <div class="sub">담은 것들을 이야기 흐름별로 엮었어요</div>
     ${list.length ? list.map((i) => {
       const n = unseen(i), mine = db.items.filter((x) => x.issueKey === i.key).length;
-      return `<div class="card" data-issue="${i.key}"><div class="row"><div class="h">${esc(i.title)}</div>
+      return `<div class="card${i.stopped ? " stopped" : ""}" data-issue="${i.key}"><div class="row"><div class="h">${esc(i.title)}</div>${i.stopped ? `<span class="fstat">멈춤</span>` : ""}
         ${n ? `<span class="nbadge">${n}</span>` : ""}</div>
         <div class="s">${esc(i.summary)}</div>
         <div class="c">${i.topic ? `#${esc(i.topic)} · ` : ""}내가 담은 ${mine} · 후속 ${i.followUps.filter((f) => kindOf(f) === "follow").length} · 관련 ${i.followUps.filter((f) => kindOf(f) === "related").length} · ${ago(i.updatedAt || i.createdAt)}</div></div>`;
@@ -596,6 +603,9 @@ function viewTimeline(key) {
   return `<button class="back" data-act="back">‹ 타임라인</button>
     <div class="top" style="padding-top:6px"><div class="big" style="font-size:24px">${esc(iss.title)}</div></div>
     <div class="sub">${iss.topic ? `#${esc(iss.topic)} · ` : ""}${esc(iss.summary)}</div>
+    <div class="follow">${iss.stopped
+      ? `<span class="fstat">따라가기 멈춤</span><button class="fb on" data-act="follownow" data-k="${esc(key)}">다시 따라가기</button>`
+      : `<button class="fb on" data-act="follownow" data-k="${esc(key)}">즉시 따라가기</button><button class="fb" data-act="stopfollow" data-k="${esc(key)}">그만 따라가기</button>`}</div>
     ${seg}
     ${tlView === "map" ? viewMap(evs) : viewFlow(evs)}
     <div class="sub legend">● 내가 담음 &nbsp; <span style="color:var(--accent)">●</span> 후속 &nbsp; <span style="color:var(--accent)">○</span> 관련 새 정보</div>`;
@@ -697,6 +707,17 @@ $("#view").addEventListener("click", async (e) => {
   if (act === "install" && deferredInstall) { deferredInstall.prompt(); deferredInstall = null; render(); }
   if (act === "notify") askNotify();
   if (act === "speak") speak(db.magazines[0]?.script || "");
+  if (act === "follownow" || act === "stopfollow") {
+    const iss = db.issues.find((i) => i.key === el.dataset.k); if (!iss) return;
+    if (act === "stopfollow") {
+      if (!confirm("이 흐름은 새 소식을 그만 찾을까요? 담은 글은 그대로 있어요.")) return;
+      iss.stopped = true; bump("neg", issueTags(iss)); save(); render(); toast("그만 따라가요. 비슷한 주제도 덜 골라올게요"); return;
+    }
+    const was = iss.stopped; iss.stopped = false; bump("pos", issueTags(iss)); save(); render();
+    toast(was ? "다시 따라가요. 새 소식 찾는 중…" : "새 소식 찾는 중…");
+    const before = iss.followUps.length; await track(true, iss.key); render();
+    const n = iss.followUps.length - before; toast(n ? `새 소식 ${n}건이 이어졌어요` : "아직 새 소식이 없어요"); return;
+  }
   if (act === "track") { toast("새 소식 확인 중…"); await track(true); render(); toast("확인했어요"); }
   if (act === "weekly") {
     toast("매거진 만드는 중…");
