@@ -630,14 +630,38 @@ $("#bkRestore").onclick = restoreByCode;
 
 function unseen(i) { return i.followUps.filter((f) => !f.seen).length; }
 
+// ---------- 새로고침 = 랜덤 3개 꺼내보기 ----------
+// 원래 4번째부터 끝(멈춘 흐름 제외) 중 3개를 맨 위로. 원래 1~3번은 4~6번으로 밀림.
+// 꺼낸 걸 누르면 boost +1 → 다음부터 기본 순서에서 더 위. 안 누르면 감점 없이 제자리.
+let shuffleKeys = [];
+function baseIssues() {
+  return [...db.issues].sort((a, b) => (!!a.stopped - !!b.stopped) || ((b.boost || 0) - (a.boost || 0)) ||
+    (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+}
+function reshuffle() {
+  const pool = baseIssues().slice(3).filter((i) => !i.stopped).map((i) => i.key);
+  if (!pool.length) { shuffleKeys = []; return; }
+  let pick;
+  for (let t = 0; t < 6; t++) {      // 바로 전과 똑같은 3개는 피해요
+    const p = [...pool]; pick = [];
+    while (pick.length < 3 && p.length) pick.push(p.splice(Math.floor(Math.random() * p.length), 1)[0]);
+    if (pool.length <= 3 || pick.some((k) => !shuffleKeys.includes(k))) break;
+  }
+  shuffleKeys = pick;
+}
+
 function viewIssues() {
   if (openIssue) return viewTimeline(openIssue);
-  const list = [...db.issues].sort((a, b) => (!!a.stopped - !!b.stopped) || (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  // 기본 순서: 멈춘 흐름은 맨 뒤 → 발견에서 골라본 가점(boost) 높은 순 → 최근 소식 순
+  const base = baseIssues();
+  const shuf = shuffleKeys.map((k) => base.find((i) => i.key === k)).filter(Boolean);
+  const list = [...shuf, ...base.filter((i) => !shuffleKeys.includes(i.key))];
   return `<div class="top"><div class="big">타임라인</div><button class="icon-btn" data-act="track" title="새 소식 확인">↻</button></div>
     <div class="sub">담은 것들을 이야기 흐름별로 엮었어요</div>
     ${list.length ? list.map((i) => {
       const n = unseen(i), mine = db.items.filter((x) => x.issueKey === i.key).length;
-      return `<div class="card${i.stopped ? " stopped" : ""}" data-issue="${i.key}"><div class="row"><div class="h">${esc(i.title)}</div>${i.stopped ? `<span class="fstat">멈춤</span>` : ""}
+      const sh = shuffleKeys.includes(i.key);
+      return `<div class="card${i.stopped ? " stopped" : ""}${sh ? " shuf" : ""}" data-issue="${i.key}"${sh ? ` data-shuf="1"` : ""}>${sh ? `<div class="shuf-tag">다시 꺼내본 흐름</div>` : ""}<div class="row"><div class="h">${esc(i.title)}</div>${i.stopped ? `<span class="fstat">멈춤</span>` : ""}
         ${n ? `<span class="nbadge">${n}</span>` : ""}</div>
         <div class="s">${esc(i.summary)}</div>
         <div class="c">${i.topic ? `#${esc(i.topic)} · ` : ""}내가 담은 ${mine} · 후속 ${i.followUps.filter((f) => kindOf(f) === "follow").length} · 관련 ${i.followUps.filter((f) => kindOf(f) === "related").length} · ${ago(i.updatedAt || i.createdAt)}</div></div>`;
@@ -757,6 +781,10 @@ $("#view").addEventListener("click", async (e) => {
   if (el.dataset.del) { e.stopPropagation(); return delItem(el.dataset.del); }
   if (el.dataset.opened) { const it = db.items.find((i) => i.id === el.dataset.opened); if (it) { it.openedAt = new Date().toISOString(); save(); } return; }
   if (el.dataset.open) return openItem(el.dataset.open);
+  if (el.dataset.shuf) {   // 꺼내본 흐름을 골랐어요 → 가점
+    const iss = db.issues.find((i) => i.key === el.dataset.issue);
+    if (iss) { iss.boost = (iss.boost || 0) + 1; bump("pos", issueTags(iss)); shuffleKeys = shuffleKeys.filter((k) => k !== iss.key); save(); }
+  }
   if (el.dataset.issue) { tab = "issues"; openIssue = el.dataset.issue; render(); scrollTo(0, 0); return; }
   const act = el.dataset.act;
   if (act === "add") openSheet();
@@ -780,7 +808,7 @@ $("#view").addEventListener("click", async (e) => {
     const before = iss.followUps.length; await track(true, iss.key); render();
     const n = iss.followUps.length - before; toast(n ? `새 소식 ${n}건이 이어졌어요` : "아직 새 소식이 없어요"); return;
   }
-  if (act === "track") { toast("새 소식 확인 중…"); await track(true); render(); toast("확인했어요"); }
+  if (act === "track") { reshuffle(); render(); scrollTo(0, 0); toast("새 소식 확인 중…"); await track(true); render(); toast("확인했어요"); }
   if (act === "weekly") {
     toast("매거진 만드는 중…");
     try { await buildWeekly(true); render(); toast("완성!"); }
