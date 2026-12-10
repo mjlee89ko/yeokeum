@@ -563,25 +563,62 @@ function viewIssues() {
     }).join("") : `<div class="empty"><img src="icons/mascot.png" alt=""><div>담은 게 쌓이면 이야기 흐름별 타임라인이 생겨요</div></div>`}`;
 }
 
+let tlView = localStorage.getItem("yeokeum.tlview") || "map";
+const openBranches = new Set();
+const md = (t) => { const d = new Date(t); return `${d.getMonth() + 1}/${String(d.getDate()).padStart(2, "0")}`; };
+const cleanTitle = (t) => (t || "").replace(/\s+-\s+[^-]{1,20}$/, "");
+
 function viewTimeline(key) {
   const iss = db.issues.find((i) => i.key === key);
   if (!iss) { openIssue = null; return viewIssues(); }
   const evs = [
     ...db.items.filter((x) => x.issueKey === key).map((x) => ({ t: x.createdAt, title: x.title, s: x.summary, url: x.url, id: x.id, mine: true, why: x.linkReason, src: x.source })),
-    ...iss.followUps.map((f) => ({ t: f.publishedAt, title: f.title, s: f.summary, url: f.url, mine: false, isNew: !f.seen, kind: kindOf(f), why: f.reason, taste: f.taste })),
+    ...iss.followUps.map((f) => ({ t: f.publishedAt, title: f.title, s: f.summary, url: f.url, mine: false, isNew: !f.seen, kind: kindOf(f), why: f.reason, taste: f.taste || 0 })),
   ].sort((a, b) => b.t.localeCompare(a.t));
   // 열어본 순간 읽음 처리 (다음 렌더부터 NEW 사라짐)
   setTimeout(() => { iss.followUps.forEach((f) => (f.seen = true)); save(); updateBadge(); }, 0);
+  const seg = `<div class="seg" style="margin-top:4px"><button data-act="tlview" data-v="flow" class="${tlView === "flow" ? "on" : ""}">흐름</button><button data-act="tlview" data-v="map" class="${tlView === "map" ? "on" : ""}">맵</button></div>`;
   return `<button class="back" data-act="back">‹ 타임라인</button>
     <div class="top" style="padding-top:6px"><div class="big" style="font-size:24px">${esc(iss.title)}</div></div>
-    <div class="sub">${esc(iss.summary)}</div>
-    <div class="sub">● 내가 담은 것 &nbsp; <span style="color:var(--accent)">●</span> 후속 &nbsp; <span style="color:var(--accent)">○</span> 관련 새 정보</div>
-    <div class="tl">${evs.map((e) => `<div class="ev ${e.mine ? "" : e.kind === "related" ? "fu rel" : "fu"}"><span class="dot"></span>
+    <div class="sub">${iss.topic ? `#${esc(iss.topic)} · ` : ""}${esc(iss.summary)}</div>
+    ${seg}
+    ${tlView === "map" ? viewMap(evs) : viewFlow(evs)}
+    <div class="sub legend">● 내가 담음 &nbsp; <span style="color:var(--accent)">●</span> 후속 &nbsp; <span style="color:var(--accent)">○</span> 관련 새 정보</div>`;
+}
+
+function viewFlow(evs) {
+  return `<div class="tl">${evs.map((e) => `<div class="ev ${e.mine ? "" : e.kind === "related" ? "fu rel" : "fu"}"><span class="dot"></span>
       <a href="${esc(e.url)}" target="_blank" rel="noopener" ${e.id ? `data-opened="${e.id}"` : ""}>
       <div class="c">${ago(e.t)} · ${e.mine ? `내가 담음${e.src ? ` · ${esc(e.src)}` : ""}` : e.kind === "related" ? "관련" : "후속"}${e.isNew ? '<span class="new">NEW</span>' : ""}${e.taste >= 70 ? `<span class="tq">취향 ${e.taste}%</span>` : ""}</div>
       <div class="h" style="font-size:15px">${esc(e.title)}</div>
       ${e.s ? `<div class="s">${esc(e.s)}</div>` : ""}
       ${e.why ? `<div class="why">↳ ${esc(e.why)}</div>` : ""}</a></div>`).join("")}</div>`;
+}
+
+// C안: 가운데 줄기 = 시간순(내가 담음·후속), 관련 새 정보 = 그 시점 옆 곁가지 (취향순, 2개까지 보이고 나머진 접힘)
+function viewMap(evs) {
+  const spine = evs.filter((e) => e.kind !== "related").sort((a, b) => a.t.localeCompare(b.t));
+  const rel = evs.filter((e) => e.kind === "related").sort((a, b) => b.taste - a.taste || b.t.localeCompare(a.t));
+  if (!spine.length) return viewFlow(evs);
+  const branches = spine.map(() => []);
+  for (const r of rel) {
+    let k = 0;
+    spine.forEach((n, j) => { if (n.t <= r.t) k = j; });
+    branches[k].push(r);
+  }
+  return `<div class="mm">${spine.map((n, j) => {
+    const br = branches[j], key = n.url, open = openBranches.has(key);
+    const shown = open ? br : br.slice(0, 2);
+    return `<div class="mm-node ${n.mine ? "" : "fu"}"><span class="dot"></span>
+      <a href="${esc(n.url)}" target="_blank" rel="noopener" ${n.id ? `data-opened="${n.id}"` : ""}>
+        <div class="c">${md(n.t)} · ${n.mine ? `내가 담음${n.src ? ` · ${esc(n.src)}` : ""}` : "후속"}${n.isNew ? '<span class="new">NEW</span>' : ""}</div>
+        <div class="h">${esc(cleanTitle(n.title))}</div></a>
+      ${shown.map((r) => `<a class="mm-br" href="${esc(r.url)}" target="_blank" rel="noopener">
+        <div class="t"><b>관련</b> ${esc(cleanTitle(r.title))}</div>
+        <div class="m">${r.why ? esc(r.why) : md(r.t)}${r.taste >= 70 ? `<span class="tq">취향 ${r.taste}%</span>` : ""}${r.isNew ? '<span class="new">NEW</span>' : ""}</div></a>`).join("")}
+      ${br.length > 2 ? `<button class="mm-more" data-act="branch" data-k="${esc(key)}">${open ? "접기" : `+ ${br.length - 2}개 더 보기`}</button>` : ""}
+    </div>`;
+  }).join("")}</div>`;
 }
 
 function viewMagazine() {
@@ -637,6 +674,8 @@ $("#view").addEventListener("click", async (e) => {
   if (act === "add") openSheet();
   if (act === "backup") openBackup();
   if (act === "back") { openIssue = null; render(); }
+  if (act === "tlview") { tlView = el.dataset.v; localStorage.setItem("yeokeum.tlview", tlView); render(); }
+  if (act === "branch") { const k = el.dataset.k; openBranches.has(k) ? openBranches.delete(k) : openBranches.add(k); render(); }
   if (act === "install" && deferredInstall) { deferredInstall.prompt(); deferredInstall = null; render(); }
   if (act === "notify") askNotify();
   if (act === "speak") speak(db.magazines[0]?.script || "");

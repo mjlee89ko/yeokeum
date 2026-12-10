@@ -89,3 +89,18 @@ a{color:inherit;text-decoration:none}
 .src.nv{background:#E3F6E8;color:#1B8A3A}.src.nw{background:#E6F0FF;color:#1E5BB8}.src.fb{background:#E7EEFC;color:#1A4FB5}
 .src.band{background:#E4F7EC;color:#0E9F55}.src.ks{background:#FFF4D6;color:#8A6A00}
 .tl .ev:not(.fu) .why{color:#8a857c}
+
+/* 맵(C안): 흐름 줄기 + 곁가지 */
+.mm{position:relative;margin:14px 20px 0 34px;border-left:2px solid var(--ink)}
+.mm-node{position:relative;padding:0 0 22px 18px}
+.mm-node .dot{position:absolute;left:-9px;top:3px;width:16px;height:16px;border-radius:8px;background:var(--ink);border:3px solid var(--bg)}
+.mm-node.fu .dot{background:var(--accent)}
+.mm-node > a{display:block}
+.mm-node .h{font-size:15.5px;font-weight:800;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.mm-br{position:relative;display:block;margin:10px 0 0 14px;border:1.5px dashed var(--accent);border-radius:12px;padding:8px 10px;background:#fff}
+.mm-br::before{content:"";position:absolute;left:-16px;top:18px;width:14px;border-top:1.5px dashed var(--accent)}
+.mm-br .t{color:var(--ink);font-size:13.5px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.mm-br .t b{color:var(--accent);margin-right:2px}
+.mm-br .m{font-size:12px;color:#8a857c;margin-top:3px}
+.mm-more{margin:8px 0 0 14px;color:var(--accent);font-weight:700;font-size:13px}
+.legend{margin-top:6px;padding-bottom:24px}
