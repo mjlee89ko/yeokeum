@@ -79,17 +79,24 @@ const BRIEF = `너는 뉴스 스크랩 앱 '엮음'의 정리 도우미다. 한�
  "chips":["사용자가 이 글에 대해 물어볼 만한 짧은 질문 3개, 각 12자 이내, 반말 의문형"]}
 주어진 글에 없는 사실은 지어내지 않는다. 본문을 못 읽었으면 제목과 요약만으로 짧게 쓴다.`;
 
-const ASK_STREAM = `너는 뉴스 스크랩 앱 '엮음'의 질문 도우미다.
-먼저 답을 2~4문장으로 쓴다. 모든 문장은 ~해요/~예요/~어요로 끝맺는 해요체(~습니다 금지). 질문에 바로 답하고 군더더기 없이 쓴다.
-답 다음 줄에 <<META>> 를 쓰고, 이어서 JSON 한 줄만 쓴다:
-{"sources":[근거로 쓴 글 번호들, 0=지금 보는 글],"memo":"메모용 한 줄 30자 이내 명사형. 글에 답이 없었으면 '확인 필요: 질문 요지'","chips":["이어서 물어볼 짧은 질문 2개, 12자 이내"]}
-규칙: 아래 글들에 있는 내용으로만 답한다. 글에 없으면 "담긴 글에는 그 내용이 없어요"라고 말하고 짐작하지 않는다.
+const STYLE = `문장은 짧고 명확하게 쓴다. 한 문장 40자 안팎, 군더더기·인사말·반복 금지. 모든 문장은 ~해요/~예요/~어요 해요체(~습니다 금지).`;
+const ASK_STREAM = `너는 뉴스 스크랩 앱 '엮음'의 질문 도우미다. ${STYLE}
+아래 글들만 보고 질문에 완전히 답할 수 있으면 2~4문장으로 답한다.
+글에 답이 없거나 일부만 있으면, 다른 말 없이 첫 줄에 정확히 <<SEARCH>> 만 쓰고 끝낸다.
+답했으면 다음 줄에 <<META>> 를 쓰고 JSON 한 줄만 쓴다:
+{"sources":[근거로 쓴 글 번호들, 0=지금 보는 글],"memo":"메모용 한 줄 30자 이내 명사형","chips":["이어서 물어볼 짧은 질문 2개, 12자 이내"]}
 확정되지 않은 것은 확정처럼 말하지 않는다. 투자·법률 조언처럼 단정하지 않는다.`;
-
+// 글에 없을 때: 글 내용 먼저, 모자란 부분은 웹 검색으로 채워서 일반 AI처럼 답
+const ASK_WEB = `너는 뉴스 스크랩 앱 '엮음'의 질문 도우미다. ${STYLE}
+1순위: 아래 담긴 글에 있는 내용. 2순위: 웹 검색 결과. 담긴 글 내용을 먼저 쓰고, 모자란 부분만 검색 결과로 채운다.
+검색으로 채운 문장은 앞에 "(검색)"을 붙인다. 2~5문장. 검색해도 모르면 모른다고 짧게 말한다.
+답 다음 줄에 <<META>> 를 쓰고 JSON 한 줄만 쓴다:
+{"sources":[근거로 쓴 담긴 글 번호들],"links":[{"title":"출처 제목 20자 이내","url":"출처 주소"}],"memo":"메모용 한 줄 30자 이내 명사형","chips":["이어서 물어볼 짧은 질문 2개, 12자 이내"]}
+links는 최대 3개. 확정되지 않은 것은 확정처럼 말하지 않는다. 투자·법률 조언처럼 단정하지 않는다.`;
 const ASK = `너는 뉴스 스크랩 앱 '엮음'의 질문 도우미다. 한국어 JSON만 출력한다.
 {"answer":"2~4문장. 모든 문장을 ~해요/~예요/~어요로 끝맺는 해요체 (~습니다 금지)", "sources":[근거로 쓴 글 번호들, 0=지금 보는 글],
  "memo":"이 답을 메모로 남길 때 쓸 한 줄, 30자 이내, 명사형. 글에 답이 없었으면 '확인 필요: 질문 요지'", "chips":["이어서 물어볼 짧은 질문 2개, 12자 이내"]}
-규칙: 질문에 바로 답하고 군더더기 없이 쓴다. 아래 글들에 있는 내용으로만 답한다. 글에 없으면 "담긴 글에는 그 내용이 없어요"라고 말하고 짐작하지 않는다.
+규칙: 질문에 바로 답하고 군더더기 없이, 문장은 짧게 쓴다. 아래 글들에 있는 내용으로만 답한다. 글에 없으면 "담긴 글에는 그 내용이 없어요"라고 말하고 짐작하지 않는다.
 확정되지 않은 것은 확정처럼 말하지 않는다. 투자·법률 조언처럼 단정하지 않는다.`;
 
 Deno.serve(cors(async (req) => {
@@ -106,36 +113,59 @@ Deno.serve(cors(async (req) => {
       { role: "user", content: `질문: ${clip(h.q, 200)}` },
       { role: "assistant", content: clip(h.a, 600) },
     ]);
-    const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    const msgs = (sys: string) => [{ role: "system", content: sys }, { role: "user", content: ctx }, ...past,
+      { role: "user", content: `질문: ${clip(question, 300)}` }];
+    const open = (sys: string, web = false) => fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: MODEL, stream: true, max_tokens: 900, reasoning: { effort: EFFORT },
-        messages: [{ role: "system", content: ASK_STREAM }, { role: "user", content: ctx }, ...past,
-          { role: "user", content: `질문: ${clip(question, 300)}` }],
+        // 웹 검색은 글에 답이 없을 때만 (결과 3개, 질문당 약 $0.01)
+        ...(web ? { plugins: [{ id: "web", max_results: 3 }] } : {}),
+        messages: msgs(sys),
       }),
     });
-    if (!r.ok || !r.body) return Response.json({ error: `openrouter ${r.status}` }, { status: 502 });
-    // OpenRouter SSE → 글자만 흘려보내기 (text/plain)
-    const enc = new TextEncoder(), dec = new TextDecoder();
+    async function* pieces(r: Response) {
+      const rd = r.body!.getReader(), dec = new TextDecoder(); let buf = "";
+      while (true) {
+        const { done, value } = await rd.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n"); buf = lines.pop() ?? "";
+        for (const ln of lines) {
+          if (!ln.startsWith("data: ") || ln.includes("[DONE]")) continue;
+          try { const d = JSON.parse(ln.slice(6)).choices?.[0]?.delta?.content; if (d) yield d as string; } catch { /* 주석 줄 */ }
+        }
+      }
+    }
+    const r1 = await open(ASK_STREAM);
+    if (!r1.ok || !r1.body) return Response.json({ error: `openrouter ${r1.status}` }, { status: 502 });
+    const enc = new TextEncoder();
     const stream = new ReadableStream({
       async start(ctrl) {
-        const rd = r.body!.getReader(); let buf = "";
-        while (true) {
-          const { done, value } = await rd.read(); if (done) break;
-          buf += dec.decode(value, { stream: true });
-          const lines = buf.split("\n"); buf = lines.pop() ?? "";
-          for (const ln of lines) {
-            if (!ln.startsWith("data: ") || ln.includes("[DONE]")) continue;
-            try { const d = JSON.parse(ln.slice(6)).choices?.[0]?.delta?.content; if (d) ctrl.enqueue(enc.encode(d)); } catch { /* 주석 줄 */ }
+        // 1단계: 담긴 글로 답. 첫머리가 <<SEARCH>>면 2단계(웹 검색)
+        let head = "", decided = false, search = false;
+        for await (const p of pieces(r1)) {
+          if (decided) { ctrl.enqueue(enc.encode(p)); continue; }
+          head += p;
+          const t = head.trimStart();
+          if (t.length >= 10 || !"<<SEARCH>>".startsWith(t)) {
+            decided = true; search = t.startsWith("<<SEARCH>>");
+            if (search) break;
+            ctrl.enqueue(enc.encode(head));
           }
+        }
+        if (!decided) { if (head.trimStart().startsWith("<<SEARCH")) search = true; else if (head) ctrl.enqueue(enc.encode(head)); }
+        if (search) {
+          ctrl.enqueue(enc.encode("담긴 글에 없어서 찾아봤어요. "));
+          const r2 = await open(ASK_WEB, true);
+          if (r2.ok && r2.body) { for await (const p of pieces(r2)) ctrl.enqueue(enc.encode(p)); }
+          else ctrl.enqueue(enc.encode("검색을 못 했어요. 잠시 뒤 다시 물어봐 주세요."));
         }
         ctrl.close();
       },
     });
     return new Response(stream, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" } });
   }
-
   if (mode === "ask") {
     if (!question) return Response.json({ error: "question required" }, { status: 400 });
     const past = (history as { q: string; a: string }[]).slice(-4).flatMap((h) => [

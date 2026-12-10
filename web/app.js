@@ -632,11 +632,14 @@ function unseen(i) { return i.followUps.filter((f) => !f.seen).length; }
 
 // ---------- 새로고침 = 랜덤 3개 꺼내보기 ----------
 // 원래 4번째부터 끝(멈춘 흐름 제외) 중 3개를 맨 위로. 원래 1~3번은 4~6번으로 밀림.
-// 꺼낸 걸 누르면 boost +1 → 다음부터 기본 순서에서 더 위. 안 누르면 감점 없이 제자리.
+// 꺼낸 걸 누르면 boost +1 → 다음부터 3칸 위. 안 누르면 감점 없이 제자리.
 let shuffleKeys = [];
 function baseIssues() {
-  return [...db.issues].sort((a, b) => (!!a.stopped - !!b.stopped) || ((b.boost || 0) - (a.boost || 0)) ||
-    (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  // 최근 소식 순 → 꺼내서 골라본 흐름은 고른 횟수 × 3칸씩 위로 (한 번에 맨 위로 튀지 않게)
+  const live = db.issues.filter((i) => !i.stopped).sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  const score = new Map(live.map((i, n) => [i.key, n - 3 * (i.boost || 0) - (i.boost ? 0.5 : 0)]));
+  live.sort((a, b) => score.get(a.key) - score.get(b.key));
+  return [...live, ...db.issues.filter((i) => i.stopped)];
 }
 function reshuffle() {
   const pool = baseIssues().slice(3).filter((i) => !i.stopped).map((i) => i.key);
@@ -921,6 +924,7 @@ function drawAsk() {
     <div class="ask-log" id="askLog">${qa.map((x, n) => `<div class="bq">${esc(x.q)}</div>
       <div class="ba">${x.a == null ? '<span class="ld">이 흐름의 글을 보고 있어요…</span>' : esc(x.a)}
         ${x.src?.length ? `<div class="src2">근거: ${x.src.map(esc).join(" · ")}</div>` : ""}
+        ${x.links?.length ? `<div class="src2">검색: ${x.links.map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.title)}</a>`).join(" · ")}</div>` : ""}
         ${x.a && !x.err ? (x.saved ? `<span class="sv done">✓ 메모로 남겼어요</span>` : `<button class="sv" data-memo="${n}">＋ 흐름에 메모로 남기기</button>`) : ""}</div>`).join("")}</div>
     ${chips ? `<div class="qchips">${chips}</div>` : ""}
     <form class="qin" id="askForm"><input id="askQ" placeholder="${qa.length ? "더 물어보기" : "이 내용에 대해 물어보기"}" autocomplete="off" enterkeyhint="send"><button>↑</button></form>`;
@@ -964,19 +968,25 @@ async function sendQ(q) {
     while (true) {
       const { done, value } = await rd.read(); if (done) break;
       full += dec.decode(value, { stream: true });
-      x.a = full.split("<<META>>")[0].trim() || null;
+      x.a = stripMd(full.split("<<META>>")[0]).trim() || null;
       if (Date.now() - last > 60) { last = Date.now(); drawLive(x); }
     }
     const [ans, meta = ""] = full.split("<<META>>");
-    x.a = ans.trim() || "답을 만들지 못했어요.";
+    const inline = [...ans.matchAll(/\[([^\]]{1,40})\]\((https?:[^)]+)\)/g)].map((m) => ({ title: m[1], url: m[2] }));
+    x.a = stripMd(ans).trim() || "답을 만들지 못했어요.";
     let m = {}; try { m = JSON.parse((meta.match(/\{[\s\S]*\}/) || ["{}"])[0]); } catch { /* 메타 없음 */ }
     x.memo = String(m.memo || "").slice(0, 60); x.chips = (m.chips || []).slice(0, 2).map(String);
+    const ls = [...(Array.isArray(m.links) ? m.links : []), ...inline].filter((l) => /^https?:/.test(l?.url || ""));
+    x.links = ls.filter((l, i) => ls.findIndex((y) => y.url === l.url) === i).slice(0, 3)
+      .map((l) => ({ title: String(l.title || new URL(l.url).hostname).slice(0, 24), url: l.url }));
     x.src = (m.sources || []).map(Number).filter((i) => i >= 0 && i <= c.flow.length).slice(0, 3).map((i) => srcLabel(c, i)).filter(Boolean);
   } catch (e) { console.warn(e); x.a = "답을 못 받아왔어요. 잠시 뒤 다시 물어봐 주세요."; x.err = true; }
   asking = false;
   f.qa = f.qa.filter((y) => !y.err || y === x).slice(-20); save();
   if (infoCtx && infoCtx.url === f.url && !$("#ask").hidden) drawAsk();
 }
+
+const stripMd = (t) => t.replace(/\s*\[([^\]]{1,40})\]\((https?:[^)]+)\)/g, "");   // 답 속 [출처](url)는 아래 링크로
 
 // ---------- 시작 ----------
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
