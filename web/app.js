@@ -215,7 +215,7 @@ async function track(force = false, only = null) {
   if (!targets.length) return;
   try {
     const { results = [] } = await callFn("followups", {
-      taste: tasteProfile(),
+      fast: !!only, taste: tasteProfile(),
       issues: targets.map((i) => {
         const mine = db.items.filter((x) => x.issueKey === i.key);
         const since = i.lastCheckedAt || mine.map((x) => x.createdAt).sort()[0] || i.createdAt;

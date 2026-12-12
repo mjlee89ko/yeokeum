@@ -117,8 +117,15 @@ const searchNews = async (q: string) => {
 
 const norm = (t: string) => t.replace(/\s*-\s*[^-]+$/, "").replace(/[^가-힣a-zA-Z0-9]/g, "").slice(0, 18);
 
-async function checkIssue(i: IssueReq, taste: Taste) {
-  const q = await makeQueries(i);
+// fast(즉시 따라가기): 검색어 LLM 생략 → 저장된 검색어·제목으로 바로 검색 (LLM 1번만)
+function quickQueries(i: IssueReq): { follow: string[]; related: string } {
+  const t = (i.title || "").replace(/(정리|안내|총정리|모음|내용)$/g, "").trim();
+  const follow = [...new Set([i.query, t].filter(Boolean) as string[])].slice(0, 2);
+  return { follow: follow.length ? follow : [i.title], related: "" };
+}
+
+async function checkIssue(i: IssueReq, taste: Taste, fast = false) {
+  const q = fast ? quickQueries(i) : await makeQueries(i);
   const since = new Date(i.since).getTime();
   const weekAgo = Date.now() - 7 * 86400000;
   const known = new Set(i.known);
@@ -145,7 +152,7 @@ async function checkIssue(i: IssueReq, taste: Taste) {
     `사용자가 모으는 '흐름'과 이어지는 새 정보를 고른다.
 kind: "follow" = 같은 사건의 후속, "related" = 같은 사건은 아니지만 이 관심 흐름에 이어지는 새 소식.
 taste: 사용자 취향(자주 담고 묻고 메모한 태그·출처, 요즘 궁금해한 질문)과 얼마나 맞는지 0~100. 덜 관심 있는 주제면 낮게. 궁금해한 질문에 답이 되는 글이면 높게.
-중복·광고·무관한 건 빼고, follow 최대 4개, related 최대 3개.
+중복·광고·무관한 건 빼고, follow 최대 4개, related 최대 3개. summary는 짧게.
 JSON {"picks": [{"i": 번호, "kind": "follow|related", "summary": "새로 알게 된 점 한 줄", "reason": "왜 이어지는지 20자 이내", "taste": 0~100}]} 만 출력. 없으면 빈 배열.`,
     `흐름: ${i.title}\n${i.summary}\n내가 담은 것: ${(i.mine || []).slice(0, 5).join(" / ")}
 사용자 취향 태그: ${(taste.tags || []).join(", ") || "모름"}
@@ -195,10 +202,10 @@ const cors = (h: (req: Request) => Promise<Response>) => async (req: Request) =>
 
 Deno.serve(cors(async (req) => {
   if (req.method !== "POST") return new Response("POST only", { status: 405 });
-  const { issues = [], taste = {} } = await req.json() as { issues: IssueReq[]; taste?: Taste };
+  const { issues = [], taste = {}, fast = false } = await req.json() as { issues: IssueReq[]; taste?: Taste; fast?: boolean };
   const results = await Promise.all(
     issues.slice(0, 10).map((i) =>
-      checkIssue(i, taste).catch(() => ({ key: i.key, query: i.query ?? null, articles: [] }))
+      checkIssue(i, taste, fast).catch(() => ({ key: i.key, query: i.query ?? null, articles: [] }))
     ),
   );
   return Response.json({ results });
