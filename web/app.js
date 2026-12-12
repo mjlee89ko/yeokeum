@@ -1005,7 +1005,8 @@ const IS_ANDROID = /Android/i.test(navigator.userAgent);
 const extHref = (u) => IS_ANDROID && /^https?:\/\//.test(u)
   ? `intent://${u.replace(/^https?:\/\//, "")}#Intent;scheme=${u.startsWith("https") ? "https" : "http"};action=android.intent.action.VIEW;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(u)};end`
   : u;
-const stripMd = (t) => t.replace(/\s*\[([^\]]{1,40})\]\((https?:[^)]+)\)/g, "");   // 답 속 [출처](url)는 아래 링크로
+const stripMd = (t) => t.replace(/\s*\[([^\]]{1,40})\]\((https?:[^)]+)\)/g, "")
+  .replace(/원글 외부 정보입니다\.?\s*(에|의)\s*따르면\s*,?/g, "원글 외부 정보입니다. ");   // 답 속 [출처](url)는 아래 링크로
 
 // ---------- 시작 ----------
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
