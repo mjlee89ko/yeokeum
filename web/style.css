@@ -145,3 +145,5 @@ a{color:inherit;text-decoration:none}
 
 .card.shuf{border:1.5px dashed #F2B79F}
 .shuf-tag{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:4px}
+.src2.ext { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.src2.ext a { color: #E8572A; font-weight: 600; text-decoration: none; }

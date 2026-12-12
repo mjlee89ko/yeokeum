@@ -896,7 +896,7 @@ function drawInfo() {
     ${memoHTML(f.memos)}
     ${chips ? `<div class="qchips">${chips}</div>` : ""}
     <form class="qin" id="infoForm"><input id="infoQ" placeholder="이 내용에 대해 물어보기" autocomplete="off" enterkeyhint="send"><button>↑</button></form>
-    <a class="iorig" data-orig="1" href="${esc(f.realUrl || f.url)}" target="_blank" rel="noopener">원문 열기 ›</a>`;
+    <a class="iorig" data-orig="1" href="${esc(extHref(f.realUrl || f.url))}" ${IS_ANDROID ? "" : 'target="_blank"'} rel="noopener">원문 열기 ›</a>`;
   $("#infoForm").onsubmit = (e) => { e.preventDefault(); const q = $("#infoQ").value.trim(); if (q) openAsk(q); };
 }
 $("#info").addEventListener("click", (e) => {
@@ -925,7 +925,7 @@ function drawAsk() {
     <div class="ask-log" id="askLog">${qa.map((x, n) => `<div class="bq">${esc(x.q)}</div>
       <div class="ba">${x.a == null ? '<span class="ld">이 흐름의 글을 보고 있어요…</span>' : esc(x.a)}
         ${x.src?.length ? `<div class="src2">근거: ${x.src.map(esc).join(" · ")}</div>` : ""}
-        ${x.links?.length ? `<div class="src2">검색: ${x.links.map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.title)}</a>`).join(" · ")}</div>` : ""}
+        ${x.links?.length ? `<div class="src2 ext">${x.links.map((l) => `<a href="${esc(extHref(l.url))}" ${IS_ANDROID ? "" : 'target="_blank"'} rel="noopener">${esc(l.title)} 이동 ›</a>`).join("")}</div>` : ""}
         ${x.a && !x.err ? (x.saved ? `<span class="sv done">✓ 메모로 남겼어요</span>` : `<button class="sv" data-memo="${n}">＋ 흐름에 메모로 남기기</button>`) : ""}</div>`).join("")}</div>
     ${chips ? `<div class="qchips">${chips}</div>` : ""}
     <form class="qin" id="askForm"><input id="askQ" placeholder="${qa.length ? "더 물어보기" : "이 내용에 대해 물어보기"}" autocomplete="off" enterkeyhint="send"><button>↑</button></form>`;
@@ -987,6 +987,11 @@ async function sendQ(q) {
   if (infoCtx && infoCtx.url === f.url && !$("#ask").hidden) drawAsk();
 }
 
+// 바깥 브라우저(크롬 앱)에서 따로 열기: 엮음과 나란히 쓰도록 (그녀 요청 2026-12-12). 안드로이드는 intent로 크롬 앱을 띄움
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+const extHref = (u) => IS_ANDROID && /^https?:\/\//.test(u)
+  ? `intent://${u.replace(/^https?:\/\//, "")}#Intent;scheme=${u.startsWith("https") ? "https" : "http"};action=android.intent.action.VIEW;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(u)};end`
+  : u;
 const stripMd = (t) => t.replace(/\s*\[([^\]]{1,40})\]\((https?:[^)]+)\)/g, "");   // 답 속 [출처](url)는 아래 링크로
 
 // ---------- 시작 ----------
