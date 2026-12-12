@@ -676,6 +676,17 @@ const openBranches = new Set();
 const md = (t) => { const d = new Date(t); return `${d.getMonth() + 1}/${String(d.getDate()).padStart(2, "0")}`; };
 const cleanTitle = (t) => (t || "").replace(/\s+-\s+[^-]{1,20}$/, "");
 
+// 즉시 따라가기 결과: 버튼 바로 밑에 (찾는 중 → 새 소식 목록 또는 '아직 없어요')
+const nowState = new Map();   // key → { loading } | { urls: [...] }
+function nowBox(iss) {
+  const st = nowState.get(iss.key); if (!st) return "";
+  if (st.loading) return `<div class="nowbox"><div class="ld">새 소식 찾는 중…</div></div>`;
+  const fs = st.urls.map((u) => iss.followUps.find((f) => f.url === u)).filter(Boolean);
+  if (!fs.length) return `<div class="nowbox"><div class="nowempty">아직 새 소식이 없어요</div></div>`;
+  return `<div class="nowbox"><div class="k">방금 이어진 소식 ${fs.length}건</div>${fs.map((f) => `<a class="nowit" href="${esc(f.url)}" data-fu="${esc(f.url)}">
+    <div class="c">${kindOf(f) === "related" ? "관련" : "후속"} · ${md(f.publishedAt)}${outletOf(f.title) ? ` · ${esc(outletOf(f.title))}` : ""}</div>
+    <div class="h">${esc(cleanTitle(f.title))}</div>${f.summary ? `<div class="s">${esc(f.summary)}</div>` : ""}</a>`).join("")}</div>`;
+}
 function viewTimeline(key) {
   const iss = db.issues.find((i) => i.key === key);
   if (!iss) { openIssue = null; return viewIssues(); }
@@ -693,6 +704,7 @@ function viewTimeline(key) {
     <div class="follow">${iss.stopped
       ? `<span class="fstat">따라가기 멈춤</span><button class="fb on" data-act="follownow" data-k="${esc(key)}">다시 따라가기</button>`
       : `<button class="fb on" data-act="follownow" data-k="${esc(key)}">즉시 따라가기</button><button class="fb" data-act="stopfollow" data-k="${esc(key)}">그만 따라가기</button>`}</div>
+    ${nowBox(iss)}
     ${seg}
     ${tlView === "map" ? viewMap(evs) : viewFlow(evs)}
     <div class="sub legend">● 내가 담음 &nbsp; <span style="color:var(--accent)">●</span> 후속 &nbsp; <span style="color:var(--accent)">○</span> 관련 새 정보</div>`;
@@ -806,10 +818,11 @@ $("#view").addEventListener("click", async (e) => {
       if (!confirm("이 흐름은 새 소식을 그만 찾을까요? 담은 글은 그대로 있어요.")) return;
       iss.stopped = true; bump("neg", issueTags(iss)); save(); render(); toast("그만 따라가요. 비슷한 주제도 덜 골라올게요"); return;
     }
-    const was = iss.stopped; iss.stopped = false; bump("pos", issueTags(iss)); save(); render();
-    toast(was ? "다시 따라가요. 새 소식 찾는 중…" : "새 소식 찾는 중…");
-    const before = iss.followUps.length; await track(true, iss.key); render();
-    const n = iss.followUps.length - before; toast(n ? `새 소식 ${n}건이 이어졌어요` : "아직 새 소식이 없어요"); return;
+    if (nowState.get(iss.key)?.loading) return;
+    iss.stopped = false; bump("pos", issueTags(iss)); nowState.set(iss.key, { loading: true }); save(); render();
+    const before = new Set(iss.followUps.map((f) => f.url)); await track(true, iss.key);
+    nowState.set(iss.key, { urls: iss.followUps.filter((f) => !before.has(f.url)).map((f) => f.url) });
+    render(); prefetchBriefs(iss.key); return;
   }
   if (act === "track") { reshuffle(); render(); scrollTo(0, 0); toast("새 소식 확인 중…"); await track(true); render(); toast("확인했어요"); }
   if (act === "weekly") {

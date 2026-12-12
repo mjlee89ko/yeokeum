@@ -27,7 +27,7 @@ async function llm(system: string, user: string): Promise<any> {
     method: "POST",
     headers: { Authorization: `Bearer ${OR_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: MODEL, temperature: 0,
+      model: MODEL, temperature: 0, provider: { sort: "latency" }, reasoning: { effort: "minimal" },
       response_format: { type: "json_object" },
       messages: [{ role: "system", content: system }, { role: "user", content: user }],
     }),
@@ -66,7 +66,7 @@ async function searchNaver(q: string): Promise<Article[]> {
 async function searchGoogleNews(q: string): Promise<Article[]> {
   const u = `https://news.google.com/rss/search?q=${encodeURIComponent(q + " when:14d")}&hl=ko&gl=KR&ceid=KR:ko`;
   try {
-    const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
+    const r = await fetch(u, { signal: AbortSignal.timeout(3000) });
     if (!r.ok) return [];
     const xml = await r.text();
     const tag = (b: string, t: string) =>
@@ -84,7 +84,36 @@ async function searchGoogleNews(q: string): Promise<Article[]> {
   } catch { return []; }
 }
 
-const searchNews = (q: string) => (NAVER_ID && NAVER_SECRET) ? searchNaver(q) : searchGoogleNews(q);
+// Bing 뉴스 RSS: 진짜 기사 주소 + 본문 앞부분을 줌, 빠름(~0.3s). 구글 뉴스는 서버 IP를 429로 막음(2026-12-12 확인)
+async function searchBingNews(q: string): Promise<Article[]> {
+  const u = `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss&setlang=ko&cc=KR&qft=sortbydate%3d%221%22`;
+  try {
+    const r = await fetch(u, { signal: AbortSignal.timeout(4000), headers: { "User-Agent": "Mozilla/5.0" } });
+    if (!r.ok) return [];
+    const xml = await r.text();
+    const tag = (b: string, t: string) =>
+      b.match(new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`))?.[1]?.replace(/<!\[CDATA\[|\]\]>/g, "") ?? "";
+    return [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 20).map((m) => {
+      const b = m[1];
+      const link = clean(tag(b, "link"));
+      let url = link;
+      try { url = new URL(link).searchParams.get("url") || link; } catch { /* 그대로 */ }
+      const src = clean(tag(b, "News:Source"));
+      return {
+        title: clean(tag(b, "title")) + (src ? ` - ${src}` : ""),
+        url,
+        desc: clean(tag(b, "description")).slice(0, 300),
+        publishedAt: iso(new Date(tag(b, "pubDate") || Date.now())),
+      };
+    }).filter((a) => a.title && /^https?:/.test(a.url));
+  } catch { return []; }
+}
+
+const searchNews = async (q: string) => {
+  if (NAVER_ID && NAVER_SECRET) return searchNaver(q);
+  const b = await searchBingNews(q);
+  return b.length ? b : searchGoogleNews(q);
+};
 
 const norm = (t: string) => t.replace(/\s*-\s*[^-]+$/, "").replace(/[^가-힣a-zA-Z0-9]/g, "").slice(0, 18);
 

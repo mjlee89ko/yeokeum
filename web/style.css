@@ -147,3 +147,11 @@ a{color:inherit;text-decoration:none}
 .shuf-tag{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:4px}
 .src2.ext { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .src2.ext a { color: #E8572A; font-weight: 600; text-decoration: none; }
+.nowbox { margin: 10px 0 4px; padding: 12px 14px; border-radius: 14px; background: #F3F1EC; }
+.nowbox .k { color: #E8572A; font-weight: 700; font-size: 13px; margin-bottom: 6px; }
+.nowbox .nowempty { color: #777; font-size: 14px; }
+.nowbox .nowit { display: block; padding: 8px 0; border-top: 1px solid #E5E1D8; color: inherit; text-decoration: none; }
+.nowbox .nowit:first-of-type { border-top: 0; }
+.nowbox .nowit .c { font-size: 12px; color: #999; }
+.nowbox .nowit .h { font-size: 15px; font-weight: 600; margin-top: 2px; }
+.nowbox .nowit .s { font-size: 13px; color: #555; margin-top: 2px; }
