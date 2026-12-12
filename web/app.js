@@ -854,7 +854,7 @@ function openInfo(key, url) {
   const c = ctxOf(key, url); if (!c) return;
   infoCtx = { key, url }; c.f.seen = true; c.f.viewedAt ||= new Date().toISOString(); save();
   overlayPush(); $("#info").hidden = false; drawInfo();
-  if (!c.f.brief?.points || c.f.brief.n !== c.flow.length) loadBrief(c);
+  if (!c.f.brief?.points || c.f.brief.n !== c.flow.length || c.f.brief.v !== BRIEF_V) loadBrief(c);
 }
 const briefing = new Map();   // url → 진행 중인 요청 (미리 받기와 겹치지 않게)
 function loadBrief(c) {
@@ -863,16 +863,17 @@ function loadBrief(c) {
   return briefing.get(c.f.url);
 }
 // 타임라인을 열면 안 본 후속·관련 3개까지 요약을 미리 받아둠 → 누르면 바로 뜸
+const BRIEF_V = 2;   // 요약 방식이 바뀌면 올림 → 예전 요약은 다시 만듦
 async function prefetchBriefs(key) {
   const iss = db.issues.find((i) => i.key === key); if (!iss || !aiReady() || !navigator.onLine) return;
-  const todo = iss.followUps.filter((f) => !f.brief?.points)
+  const todo = iss.followUps.filter((f) => !f.brief?.points || f.brief.v !== BRIEF_V)
     .sort((a, b) => (b.taste || 0) - (a.taste || 0) || (b.publishedAt || "").localeCompare(a.publishedAt || "")).slice(0, 3);
   await Promise.all(todo.map((f) => { const c = ctxOf(key, f.url); return c && loadBrief(c); }));
 }
 async function fetchBrief(c) {
   try {
     const r = await callFn("ask", { mode: "brief", issue: c.iss.title, target: c.target, flow: c.flow });
-    c.f.brief = { ...r, n: c.flow.length, at: new Date().toISOString() }; save();
+    c.f.brief = { ...r, v: BRIEF_V, n: c.flow.length, at: new Date().toISOString() }; if (r.url) c.f.realUrl = r.url; save();
   } catch (e) { console.warn(e); c.f.brief = c.f.brief || { failed: true }; }
   if (infoCtx && infoCtx.url === c.f.url) { $("#ask").hidden ? drawInfo() : drawAsk(); }
 }
@@ -880,8 +881,8 @@ function drawInfo() {
   const c = infoCtx && ctxOf(infoCtx.key, infoCtx.url); if (!c) return;
   const { f, flow } = c, b = f.brief, kind = kindOf(f), outlet = outletOf(f.title);
   const cnt = (k) => flow.filter((d) => d.kind === k).length;
-  const loading = !b || (b.n !== flow.length && !b.failed && !b.points);
-  const pts = b?.points?.length ? `<ul>${b.points.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>`
+  const loading = !b || (b.v !== BRIEF_V && !b.failed) || (b.n !== flow.length && !b.failed && !b.points);
+  const pts = b?.points?.length && b.v === BRIEF_V ? `<ul>${b.points.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>`
     : loading && !f.summary ? `<div class="ld">AI가 읽는 중…</div>`
     : `<p>${esc(f.summary || "요약을 못 만들었어요")}</p>${loading ? `<div class="ld" style="margin-top:6px;font-size:12.5px">AI가 더 정리하는 중…</div>` : ""}`;
   const ctx = b?.context ? `<p>${esc(b.context)}</p>` : loading ? `<div class="ld">흐름을 엮는 중…</div>` : `<p>${esc(c.iss.summary || "")}</p>`;
@@ -895,7 +896,7 @@ function drawInfo() {
     ${memoHTML(f.memos)}
     ${chips ? `<div class="qchips">${chips}</div>` : ""}
     <form class="qin" id="infoForm"><input id="infoQ" placeholder="이 내용에 대해 물어보기" autocomplete="off" enterkeyhint="send"><button>↑</button></form>
-    <a class="iorig" data-orig="1" href="${esc(f.url)}" target="_blank" rel="noopener">원문 열기 ›</a>`;
+    <a class="iorig" data-orig="1" href="${esc(f.realUrl || f.url)}" target="_blank" rel="noopener">원문 열기 ›</a>`;
   $("#infoForm").onsubmit = (e) => { e.preventDefault(); const q = $("#infoQ").value.trim(); if (q) openAsk(q); };
 }
 $("#info").addEventListener("click", (e) => {

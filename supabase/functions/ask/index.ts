@@ -27,16 +27,48 @@ function meta(html: string, prop: string): string {
   const re = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']*)["']`, "i");
   return html.match(re)?.[1] ?? "";
 }
+// 구글 뉴스 RSS 링크(news.google.com/rss/articles/...)는 진짜 기사 주소로 풀어서 읽는다
+async function realUrl(url: string) {
+  const m = url.match(/news\.google\.com\/(?:rss\/)?articles\/([^?/#]+)/);
+  if (!m) return url;
+  try {
+    const id = m[1];
+    const h = await (await fetch(`https://news.google.com/rss/articles/${id}?hl=ko&gl=KR&ceid=KR:ko`, {
+      headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(2500) })).text();
+    const ts = h.match(/data-n-a-ts="(\d+)"/)?.[1], sg = h.match(/data-n-a-sg="([^"]+)"/)?.[1];
+    if (!ts || !sg) return url;
+    const inner = ["garturlreq", [["X", "X", ["X", "X"], null, null, 1, 1, "US:en", null, 1, null, null, null, null, null, 0, 1], "X", "X", 1, [1, 1, 1], 1, 1, null, 0, 0, null, 0], id, Number(ts), sg];
+    const body = new URLSearchParams({ "f.req": JSON.stringify([[["Fbv4je", JSON.stringify(inner), null, "generic"]]]) });
+    const t = await (await fetch("https://news.google.com/_/DotsSplashUi/data/batchexecute", {
+      method: "POST", body, signal: AbortSignal.timeout(2500),
+      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8", "User-Agent": "Mozilla/5.0" } })).text();
+    return t.match(/garturlres\\",\\"(https?:[^"\\]+)/)?.[1] ?? url;
+  } catch { return url; }
+}
+// 구글이 클라우드 IP를 막아(429) 링크를 못 풀 때: 기사 제목으로 웹 검색해 진짜 주소와 본문 발췌를 받음 (결과 1개, 약 $0.005)
+async function findArticle(title: string) {
+  try {
+    const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST", signal: AbortSignal.timeout(8000),
+      headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: MODEL, max_tokens: 5, reasoning: { effort: "minimal" },
+        plugins: [{ id: "web", max_results: 1 }], messages: [{ role: "user", content: title }] }),
+    });
+    const a = (await r.json()).choices?.[0]?.message?.annotations?.[0]?.url_citation;
+    return a?.url ? { url: String(a.url), text: String(a.content ?? "").replace(/\s+/g, " ").slice(0, 6000) } : null;
+  } catch { return null; }
+}
 async function readPage(url: string) {
   try {
     const res = await fetch(url, {
       headers: { "User-Agent": "Mozilla/5.0 (compatible; YeokeumBot/0.1)" },
-      signal: AbortSignal.timeout(1800), redirect: "follow",
+      signal: AbortSignal.timeout(3000), redirect: "follow",
     });
-    const html = (await res.text()).slice(0, 300_000);
+    const html = (await res.text()).slice(0, 400_000);
     const desc = meta(html, "og:description") || meta(html, "description");
-    const body = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").slice(0, 2500);
+    const main = html.match(/<article[\s\S]*?<\/article>/i)?.[0] ?? html;
+    const body = main.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<nav[\s\S]*?<\/nav>|<header[\s\S]*?<\/header>|<footer[\s\S]*?<\/footer>/gi, " ")
+      .replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&[a-z]+;/g, " ").replace(/\s+/g, " ").slice(0, 6000);
     return `${desc}\n${body}`.trim();
   } catch { return ""; }
 }
@@ -64,7 +96,7 @@ async function llm(system: string, user: string, history: { role: string; conten
     method: "POST",
     headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: MODEL, provider: { sort: "latency" }, response_format: { type: "json_object" }, max_tokens: 500,
+      model: MODEL, provider: { sort: "latency" }, response_format: { type: "json_object" }, max_tokens: 600,
       ...(EFFORT ? { reasoning: { effort: EFFORT } } : {}),
       messages: [{ role: "system", content: system }, { role: "user", content: user }, ...history],
     }),
@@ -75,10 +107,15 @@ async function llm(system: string, user: string, history: { role: string; conten
 }
 
 const BRIEF = `너는 뉴스 스크랩 앱 '엮음'의 정리 도우미다. 한국어 JSON만 출력한다.
-{"points":["이 글 핵심 3개, 각 35자 이내 명사형 끝맺음"],
+{"points":["이 글에서 독자가 알아야 할 실제 정보 3~5개"],
  "context":"같은 흐름의 글들을 날짜순으로 엮은 2~3문장 해요체 요약. 'MM/DD 사건 → MM/DD 사건' 식 흐름을 살린다",
- "chips":["사용자가 이 글에 대해 물어볼 만한 짧은 질문 3개, 각 12자 이내, 반말 의문형"]}
-주어진 글에 없는 사실은 지어내지 않는다. 본문을 못 읽었으면 제목과 요약만으로 짧게 쓴다.`;
+ "chips":["points에 아직 없는, 이 글에 대해 더 물어볼 만한 짧은 질문 3개, 각 12자 이내, 반말 의문형"]}
+points 규칙 (가장 중요):
+- 원문을 안 열어도 되게, 본문의 구체적 내용 자체를 쓴다: 숫자·금액·나이·기간·조건·날짜·대상·방법·누가 무엇을.
+- 좋은 예: "만 19~34세 무주택, 연소득 5천만원 이하", "월 2만~100만원 납입, 최대 4.5% 금리", "이자소득 500만원까지 비과세(2년 유지)"
+- 나쁜 예(금지): "가입 조건 정리", "전환 절차 안내", "혜택 제공 내용"처럼 무엇이 있다고만 말하는 목차식 문장. "~정리/~안내/~소개/~내용/~설명"으로 끝내지 않는다.
+- 각 45자 이내, 명사형 끝맺음, 가장 쓸모 있는 것부터.
+- 본문에 있는 사실만 쓴다. 본문을 못 읽어 구체적 정보가 없으면 아는 사실만 1~2개 쓰고 지어내지 않는다.`;
 
 const STYLE = `문장은 짧고 명확하게 쓴다. 한 문장 40자 안팎, 군더더기·인사말·반복 금지. 모든 문장은 ~해요/~예요/~어요 해요체(~습니다 금지).`;
 const ASK_STREAM = `너는 뉴스 스크랩 앱 '엮음'의 질문 도우미다. ${STYLE}
@@ -109,7 +146,14 @@ Deno.serve(cors(async (req) => {
   if (!target?.title) return Response.json({ error: "target required" }, { status: 400 });
   // 원문은 처음 요약(brief) 때만 읽는다. 질문 땐 요약·핵심만 써서 바로 답 시작
   // 요약이 이미 있으면 원문 안 읽음(저장할 때 이미 읽었어요) → 1~2초 절약
-  const page = mode === "brief" && target.url && !(target.summary && target.summary.length > 40) ? await readPage(target.url) : "";
+  // 후속·관련 글은 요약이 RSS 한 줄뿐이라 brief 땐 항상 원문을 읽는다(구글 뉴스 링크는 진짜 주소로 풀어서)
+  const needPage = mode === "brief" && target.url && (target.kind !== "mine" || !(target.summary && target.summary.length > 40));
+  let resolved = needPage ? await realUrl(target.url) : "";
+  let page = needPage && !/news\.google\.com/.test(resolved) ? await readPage(resolved) : "";
+  if (needPage && page.length < 400) {
+    const hit = await findArticle(target.title);
+    if (hit) { resolved = hit.url; page = hit.text.length > 400 ? hit.text : (await readPage(hit.url)) || hit.text; }
+  }
   const ctx = context(target, flow, issue, page);
 
   if (mode === "ask_stream") {
@@ -194,7 +238,8 @@ Deno.serve(cors(async (req) => {
 
   const out = await llm(BRIEF, ctx);
   return Response.json({
-    points: (Array.isArray(out.points) ? out.points : []).map(String).slice(0, 3),
+    points: (Array.isArray(out.points) ? out.points : []).map(String).slice(0, 5),
+    url: resolved && resolved !== target.url ? resolved : undefined,
     context: String(out.context ?? ""),
     chips: (Array.isArray(out.chips) ? out.chips : []).map(String).slice(0, 3),
   });
